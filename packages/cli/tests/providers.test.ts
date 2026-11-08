@@ -3,7 +3,7 @@ import { AnthropicAdapter } from '../src/providers/anthropic.js';
 import { GeminiAdapter } from '../src/providers/gemini.js';
 import { ProviderHttpError } from '../src/providers/http.js';
 import { OpenAIAdapter } from '../src/providers/openai.js';
-import { getProviderDefinition, resolveProvider } from '../src/providers/registry.js';
+import { type ProviderId, resolveProvider } from '../src/providers/registry.js';
 import { sanitizeJsonSchema } from '../src/providers/schema-sanitize.js';
 import type { ProviderCallParams } from '../src/providers/types.js';
 
@@ -113,7 +113,7 @@ describe('OpenAIAdapter', () => {
 
   it('uses the api-key header for Azure OpenAI and the configured base_url', async () => {
     const requests = mockFetch(json({ choices: [{ message: { content: '{}' } }] }));
-    const adapter = getProviderDefinition('azure_openai').createAdapter();
+    const adapter = adapterFor('azure_openai');
 
     await adapter.call({
       ...baseParams,
@@ -129,7 +129,7 @@ describe('OpenAIAdapter', () => {
 
   it('sends no auth header for keyless OpenAI-compatible endpoints', async () => {
     const requests = mockFetch(json({ choices: [{ message: { content: '{}' } }] }));
-    const adapter = getProviderDefinition('openai_compatible').createAdapter();
+    const adapter = adapterFor('openai_compatible');
 
     await adapter.call({ ...baseParams, apiKey: undefined, baseUrl: 'http://localhost:11434/v1' });
 
@@ -292,3 +292,12 @@ describe('resolveProvider', () => {
     ).toMatchObject({ ok: true, apiKey: undefined });
   });
 });
+
+function adapterFor(provider: ProviderId) {
+  const resolution = resolveProvider(
+    { provider, baseUrl: 'http://placeholder.local/v1' },
+    { AZURE_OPENAI_API_KEY: 'x' }
+  );
+  if (!resolution.ok) throw new Error(`Resolução falhou para ${provider}`);
+  return resolution.createAdapter();
+}

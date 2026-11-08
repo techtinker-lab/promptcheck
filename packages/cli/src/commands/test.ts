@@ -20,6 +20,7 @@ import { loadConfig } from '../config/loader.js';
 import type { ContractConfig } from '../config/schema.js';
 import { collectGitMetadata } from '../git/info.js';
 import { setLocale, t } from '../i18n/index.js';
+import { describeProviderProblem } from '../providers/describe.js';
 import { type ProviderResolution, resolveProvider } from '../providers/registry.js';
 import { generateMarkdownSummary } from '../reporter/markdown.js';
 import { printContractResult, printHeader, printSummary } from '../reporter/terminal.js';
@@ -94,22 +95,8 @@ export async function runTest(options: TestCommandOptions): Promise<void> {
     );
     if (resolution.ok) {
       providerByContract.set(contract.slug, resolution);
-    } else if (resolution.reason === 'API_KEY_MISSING') {
-      providerErrors.push(
-        t('apiKeyMissing', {
-          env: resolution.envNames.join(' / '),
-          provider: resolution.definition.id,
-          slug: contract.slug,
-        })
-      );
     } else {
-      providerErrors.push(
-        t('baseUrlMissing', {
-          provider: resolution.definition.id,
-          slug: contract.slug,
-          example: resolution.definition.baseUrlExample ?? '',
-        })
-      );
+      providerErrors.push(describeProviderProblem(resolution, contract.slug));
     }
   }
 
@@ -346,7 +333,7 @@ export async function runTest(options: TestCommandOptions): Promise<void> {
       promptHash,
       contractVersion: remoteContract.version,
       apiKey: resolvedProvider.apiKey,
-      providerAdapter: resolvedProvider.definition.createAdapter(),
+      providerAdapter: resolvedProvider.createAdapter(),
       pricingTable,
       pricingFallback: config.pricing_fallback,
     });

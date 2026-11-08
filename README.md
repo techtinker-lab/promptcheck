@@ -43,7 +43,8 @@ Defina `provider` em `defaults` ou em cada contrato. Dá para misturar provedore
 | `azure_openai` | `AZURE_OPENAI_API_KEY` + `base_url` | Azure OpenAI com dados na região Brazil South |
 | `anthropic` | `ANTHROPIC_API_KEY` | Modelos Claude |
 | `gemini` | `GEMINI_API_KEY` | Modelos Gemini (Google AI Studio) |
-| `maritaca` | `MARITACA_API_KEY` | Modelos Sabiá, da Maritaca AI (Brasil) |
+| `maritaca` | `MARITACA_API_KEY` | Modelos S5 e Sabiá, da Maritaca AI (Brasil); sufixo `-br-sp` para inferência no Brasil |
+| `bedrock` | `AWS_REGION` + chave do Bedrock ou credenciais IAM | Amazon Bedrock, inclusive na região São Paulo (`sa-east-1`) |
 | `openai_compatible` | opcional + `base_url` | Modelos próprios (Ollama, vLLM, gateways) |
 
 ```yaml
@@ -52,6 +53,8 @@ defaults:
   base_url: https://meu-recurso.openai.azure.com/openai/v1
   model: meu-deployment-gpt
 ```
+
+O `scan` usa automaticamente o primeiro provedor com chave no ambiente para gerar os contratos. Para escolher, use `npx @techtinker/promptcheck scan --provider maritaca --model S5-br-sp`.
 
 Detalhes por provedor em [docs/arquitetura.md](docs/arquitetura.md#511-provedores-de-ia).
 

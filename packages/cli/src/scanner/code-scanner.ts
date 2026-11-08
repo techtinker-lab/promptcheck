@@ -1,6 +1,12 @@
 import { type Stats, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { basename, dirname, extname, relative, resolve } from 'node:path';
-import type { CreateTestCaseInput } from '@promptcheck/shared';
+import {
+  type Assertion,
+  AssertionSchema,
+  type CreateTestCaseInput,
+  CreateTestCaseInputSchema,
+} from '@promptcheck/shared';
+import type { ProviderAdapter } from '../providers/types.js';
 
 export interface DiscoveredAiFile {
   /** Caminho relativo à raiz do projeto (ex: "./src/app/api/ai/compare-roadmaps/route.ts") */
@@ -20,7 +26,7 @@ export interface GeneratedContractSpec {
   name: string;
   description: string;
   source_file: string;
-  model: string;
+  /** O modelo/provedor não é fixado por contrato: herda de `defaults` no promptcheck.yaml. */
   response_format: 'json_object';
   schema: Record<string, unknown>;
   cases: CreateTestCaseInput[];
@@ -46,8 +52,19 @@ const IGNORED_DIRS = new Set([
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.mjs', '.py']);
 
 const LLM_CALL_PATTERNS = [
+  // OpenAI e compatíveis (Azure, Maritaca, Ollama...) — JS e Python
   /chat\.completions\.create/,
-  /models\.generateContent/,
+  /\bresponses\.create\s*\(/,
+  // Anthropic (SDK JS/Python)
+  /\bmessages\.create\s*\(/,
+  /\bmessages\.stream\s*\(/,
+  // Google Gemini (@google/genai e SDKs antigos)
+  /\bgenerateContent\s*\(/,
+  // Amazon Bedrock (AWS SDK JS / boto3)
+  /\b(?:ConverseCommand|InvokeModelCommand)\b/,
+  /\.converse\s*\(/,
+  /\.invoke_model\s*\(/,
+  // Vercel AI SDK e convenções de nomes
   /\bstreamText\s*\(/,
   /\bgenerateText\s*\(/,
   /\bgenerateObject\s*\(/,
@@ -233,16 +250,91 @@ export function scanRepositoryForAiFiles(projectRoot: string): DiscoveredAiFile[
   return results;
 }
 
+export interface ScanInferenceTarget {
+  adapter: ProviderAdapter;
+  model: string;
+  apiKey: string | undefined;
+  baseUrl: string | undefined;
+}
+
+export interface InferenceResult {
+  spec: GeneratedContractSpec;
+  /** Preenchido quando a IA falhou e foi usado o contrato básico (mensagem sem segredos). */
+  error?: string;
+}
+
+/** Faz o parse do JSON da resposta, aceitando blocos ```json (provedores sem modo JSON nativo). */
+export function parseJsonLoose(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1];
+    if (fenced) return JSON.parse(fenced.trim());
+    const start = raw.indexOf('{');
+    const end = raw.lastIndexOf('}');
+    if (start >= 0 && end > start) return JSON.parse(raw.slice(start, end + 1));
+    throw new Error('A resposta da IA não contém JSON válido');
+  }
+}
+
 /**
- * Usa a própria IA (OpenAI gpt-4o-mini) durante o `promptcheck init` / `scan`
- * para analisar o código-fonte do arquivo descoberto e gerar automaticamente:
+ * Mantém só asserções com o formato exigido pelo schema compartilhado. Asserções sem "value"
+ * (not_null, no_pii) são normalizadas para não carregar campos extras (o schema é .strict()).
+ */
+export function sanitizeGeneratedAssertions(raw: unknown): CreateTestCaseInput['assertions'] {
+  if (!Array.isArray(raw)) return [];
+  const result: Assertion[] = [];
+  for (const item of raw) {
+    const candidate =
+      item &&
+      typeof item === 'object' &&
+      'type' in item &&
+      (item.type === 'not_null' || item.type === 'no_pii')
+        ? { type: item.type, path: 'path' in item ? item.path : undefined }
+        : item;
+    const parsed = AssertionSchema.safeParse(candidate);
+    if (parsed.success) result.push(parsed.data);
+  }
+  return result;
+}
+
+function fallbackContract(file: DiscoveredAiFile): GeneratedContractSpec {
+  return {
+    slug: file.suggestedSlug,
+    name: `Contrato — ${file.suggestedSlug}`,
+    description: `Contrato vinculado automaticamente ao arquivo ${file.relativePath}`,
+    source_file: file.relativePath,
+    response_format: 'json_object',
+    schema: {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      type: 'object',
+    },
+    cases: [
+      {
+        id: `tc_${file.suggestedSlug.replace(/-/g, '_')}_1`,
+        name: 'Validação Estrutural de JSON',
+        input: { input: 'Gere uma resposta estruturada em JSON para validação de contrato.' },
+        assertions: [],
+      },
+    ],
+  };
+}
+
+/** Contrato básico (sem IA), usado quando não há credenciais de nenhum provedor. */
+export function buildFallbackContract(file: DiscoveredAiFile): GeneratedContractSpec {
+  return fallbackContract(file);
+}
+
+/**
+ * Usa um provedor de IA durante o `promptcheck init` / `scan` para analisar o código-fonte do
+ * arquivo descoberto e gerar automaticamente:
  * - JSON Schema (Draft 2020-12) esperado pelo código
  * - Casos de teste sintéticos (Gold Dataset) + Asserções determinísticas
  */
 export async function inferContractFromCodeWithAI(
   file: DiscoveredAiFile,
-  apiKey: string
-): Promise<GeneratedContractSpec> {
+  target: ScanInferenceTarget
+): Promise<InferenceResult> {
   const systemInstruction = `Você é um engenheiro especialista em testes de contrato de IA do PromptCheck.
 Analise o código-fonte de um endpoint/serviço de IA fornecido pelo usuário e gere ESTRITAMENTE um objeto JSON válido contendo:
 1. "name": Nome amigável em português para este contrato (ex: "Comparador de Cenários de Roadmap", máx 80 caracteres).
@@ -282,108 +374,85 @@ ${file.sourceCode.slice(0, 6000)}
 ---`;
 
   try {
-    const response = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: 'gpt-4o-mini',
-        temperature: 0.0,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: systemInstruction },
-          { role: 'user', content: userPayload },
-        ],
-      }),
-      signal: AbortSignal.timeout(25000),
+    const response = await target.adapter.call({
+      systemPrompt: systemInstruction,
+      userPrompt: userPayload,
+      model: target.model,
+      temperature: 0,
+      responseFormat: 'json_object',
+      contractSlug: file.suggestedSlug,
+      baseUrl: target.baseUrl,
+      apiKey: target.apiKey,
+      timeoutMs: 60000,
+      retries: 1,
     });
 
-    if (response.ok) {
-      const data = (await response.json()) as {
-        choices?: { message?: { content?: string } }[];
-      };
-      const rawJson = data.choices?.[0]?.message?.content || '{}';
-      const parsed = JSON.parse(rawJson) as {
-        name?: string;
-        description?: string;
-        schema?: Record<string, unknown>;
-        cases?: CreateTestCaseInput[];
-      };
+    const parsed = parseJsonLoose(response.rawContent) as {
+      name?: unknown;
+      description?: unknown;
+      schema?: unknown;
+      cases?: unknown;
+    };
 
-      if (parsed.schema && typeof parsed.schema === 'object') {
-        const schemaWithDraft = {
-          $schema: 'https://json-schema.org/draft/2020-12/schema',
-          ...parsed.schema,
-        };
-
-        const sanitizedCases: CreateTestCaseInput[] =
-          Array.isArray(parsed.cases) && parsed.cases.length > 0
-            ? parsed.cases.map((c, idx) => ({
-                id: c.id || `tc_${file.suggestedSlug.replace(/-/g, '_')}_${idx + 1}`,
-                name: c.name || `Caso Sintético ${idx + 1}`,
-                input:
-                  c.input && typeof c.input === 'object' ? c.input : { input: 'Teste automático' },
-                assertions: Array.isArray(c.assertions)
-                  ? c.assertions
-                      .filter((a) => {
-                        if (!a || typeof a !== 'object' || !a.type || !a.path) return false;
-                        if (a.type === 'not_null') {
-                          return true;
-                        }
-                        return 'value' in a;
-                      })
-                      .map((a) =>
-                        a.type === 'not_null' ? { type: 'not_null' as const, path: a.path } : a
-                      )
-                  : [],
-              }))
-            : [
-                {
-                  id: `tc_${file.suggestedSlug.replace(/-/g, '_')}_1`,
-                  name: 'Caso Sintético Padrão',
-                  input: { prompt: 'Gere uma resposta de teste válida seguindo o schema.' },
-                  assertions: [],
-                },
-              ];
-
-        return {
-          slug: file.suggestedSlug,
-          name: (parsed.name || file.suggestedSlug).slice(0, 120),
-          description: (
-            parsed.description || `Contrato extraído automaticamente de ${file.relativePath}`
-          ).slice(0, 1000),
-          source_file: file.relativePath,
-          model: 'gpt-4o-mini',
-          response_format: 'json_object',
-          schema: schemaWithDraft,
-          cases: sanitizedCases,
-        };
-      }
+    if (!parsed.schema || typeof parsed.schema !== 'object' || Array.isArray(parsed.schema)) {
+      return { spec: fallbackContract(file), error: 'A IA não retornou um "schema" válido' };
     }
-  } catch {
-    // Fallback determinístico caso a chamada de inferência falhe
-  }
 
-  return {
-    slug: file.suggestedSlug,
-    name: `Contrato — ${file.suggestedSlug}`,
-    description: `Contrato vinculado automaticamente ao arquivo ${file.relativePath}`,
-    source_file: file.relativePath,
-    model: 'gpt-4o-mini',
-    response_format: 'json_object',
-    schema: {
-      $schema: 'https://json-schema.org/draft/2020-12/schema',
-      type: 'object',
-    },
-    cases: [
-      {
-        id: `tc_${file.suggestedSlug.replace(/-/g, '_')}_1`,
-        name: 'Validação Estrutural de JSON',
-        input: { input: 'Gere uma resposta estruturada em JSON para validação de contrato.' },
-        assertions: [],
+    const slugPrefix = `tc_${file.suggestedSlug.replace(/-/g, '_')}`;
+    const rawCases = Array.isArray(parsed.cases) ? (parsed.cases as Record<string, unknown>[]) : [];
+    // Cada caso gerado pela IA é validado pelo schema compartilhado; casos inválidos são descartados.
+    const validCases: CreateTestCaseInput[] = [];
+    rawCases.forEach((c, idx) => {
+      const parsedCase = CreateTestCaseInputSchema.safeParse({
+        id: typeof c.id === 'string' && c.id ? c.id.slice(0, 64) : `${slugPrefix}_${idx + 1}`,
+        name:
+          typeof c.name === 'string' && c.name ? c.name.slice(0, 120) : `Caso Sintético ${idx + 1}`,
+        input:
+          c.input && typeof c.input === 'object' && !Array.isArray(c.input)
+            ? c.input
+            : { input: 'Teste automático' },
+        assertions: sanitizeGeneratedAssertions(c.assertions),
+      });
+      if (parsedCase.success) validCases.push(parsedCase.data);
+    });
+
+    const cases: CreateTestCaseInput[] =
+      validCases.length > 0
+        ? validCases
+        : [
+            {
+              id: `${slugPrefix}_1`,
+              name: 'Caso Sintético Padrão',
+              input: { prompt: 'Gere uma resposta de teste válida seguindo o schema.' },
+              assertions: [],
+            },
+          ];
+
+    return {
+      spec: {
+        slug: file.suggestedSlug,
+        name: (typeof parsed.name === 'string' && parsed.name
+          ? parsed.name
+          : file.suggestedSlug
+        ).slice(0, 120),
+        description: (typeof parsed.description === 'string' && parsed.description
+          ? parsed.description
+          : `Contrato extraído automaticamente de ${file.relativePath}`
+        ).slice(0, 1000),
+        source_file: file.relativePath,
+        response_format: 'json_object',
+        schema: {
+          $schema: 'https://json-schema.org/draft/2020-12/schema',
+          ...(parsed.schema as Record<string, unknown>),
+        },
+        cases,
       },
-    ],
-  };
+    };
+  } catch (err) {
+    // Fallback determinístico caso a inferência falhe; a mensagem é exibida no terminal.
+    return {
+      spec: fallbackContract(file),
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }

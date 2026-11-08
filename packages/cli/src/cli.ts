@@ -18,6 +18,15 @@ program
   .option('--lang <lang>', 'Idioma das mensagens e configurações (pt ou en)')
   .option('--force', 'Reescaneia o código e sobrescreve o promptcheck.yaml existente')
   .option('--api-url <url>', 'URL da API do PromptCheck Control Plane')
+  .option(
+    '--provider <provider>',
+    'Provedor de IA usado para gerar os contratos e gravado como padrão (ex.: openai, anthropic, gemini, maritaca, azure_openai, bedrock, openai_compatible)'
+  )
+  .option('--model <model>', 'Modelo usado pelo scan e gravado como padrão no promptcheck.yaml')
+  .option(
+    '--base-url <url>',
+    'URL base do provedor (obrigatória para azure_openai e openai_compatible)'
+  )
   .action(async (options) => {
     try {
       await runInit(options);
@@ -34,6 +43,15 @@ program
   )
   .option('--lang <lang>', 'Idioma das mensagens e configurações (pt ou en)')
   .option('--api-url <url>', 'URL da API do PromptCheck Control Plane')
+  .option(
+    '--provider <provider>',
+    'Provedor de IA usado para gerar os contratos e gravado como padrão (ex.: openai, anthropic, gemini, maritaca, azure_openai, bedrock, openai_compatible)'
+  )
+  .option('--model <model>', 'Modelo usado pelo scan e gravado como padrão no promptcheck.yaml')
+  .option(
+    '--base-url <url>',
+    'URL base do provedor (obrigatória para azure_openai e openai_compatible)'
+  )
   .action(async (options) => {
     try {
       await runInit({ ...options, force: true });

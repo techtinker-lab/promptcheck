@@ -188,7 +188,7 @@ project: "meu-sistema-ia"          # slug do projeto no SaaS; conferido contra o
 # api_url: https://api.promptcheck.techtinker.com.br   # opcional; só HTTPS (http apenas para localhost)
 
 defaults:
-  provider: "openai"               # openai | azure_openai | anthropic | gemini | maritaca | openai_compatible
+  provider: "openai"               # openai | azure_openai | anthropic | gemini | maritaca | bedrock | openai_compatible
   model: "gpt-4o-mini"
   # api_key_env: MINHA_CHAVE       # opcional: NOME da variável de ambiente com a chave (nunca a chave)
   temperature: 0.0
@@ -231,9 +231,11 @@ Cada contrato pode usar um provedor diferente (`provider` no contrato ou em `def
 | `azure_openai` | `AZURE_OPENAI_API_KEY` | **obrigatório**: `https://<recurso>.openai.azure.com/openai/v1` | `system_fingerprint` | API v1 (sem `api-version`); `model` = nome do deployment. Escolha a região (ex.: Brazil South) no recurso. |
 | `anthropic` | `ANTHROPIC_API_KEY` | padrão `https://api.anthropic.com/v1` | — (não exposto) | `anthropic-version: 2026-10-21`. **`temperature` é ignorado** (a API rejeita parâmetros de amostragem). `json_schema` usa `output_config.format`, com o schema adaptado (sem `minLength`, `minimum` etc. e com `additionalProperties: false`); o schema original continua validado localmente. `max_tokens` padrão: 16000. |
 | `gemini` | `GEMINI_API_KEY` ou `GOOGLE_API_KEY` | padrão `https://generativelanguage.googleapis.com/v1beta` | `modelVersion` | Endpoint `models.generateContent`; `json_schema` via `responseJsonSchema`. |
-| `maritaca` | `MARITACA_API_KEY` | padrão `https://chat.maritaca.ai/api` | `system_fingerprint`, se retornado | Endpoint compatível com OpenAI (modelos Sabiá). |
+| `maritaca` | `MARITACA_API_KEY` | padrão `https://chat.maritaca.ai/api` | `system_fingerprint`, se retornado | Endpoint compatível com OpenAI, autenticação Bearer (rota e autenticação verificadas em 2026-11). Modelos: S5, Sabiá 4, Sabiá 4 Thinking, Sabiazinho 4. O sufixo `-br-sp` no modelo (ex.: `S5-br-sp`) garante inferência no Brasil (custo ~30% maior). Preços em R$: use `pricing_fallback` para estimar custo. |
+| `bedrock` | `AWS_BEARER_TOKEN_BEDROCK` **ou** `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` (+ `AWS_SESSION_TOKEN`) | região via `AWS_REGION`/`AWS_DEFAULT_REGION` ou `base_url` (ex.: `https://bedrock-runtime.sa-east-1.amazonaws.com`) | — | API Converse (Claude, Llama, Nova, Mistral...). Credenciais IAM são assinadas em SigV4 com `node:crypto` (sem AWS SDK), o que funciona com OIDC no GitHub Actions. Sem modo JSON nativo: o formato vem do prompt e é validado localmente. `temperature` não é enviado para modelos `anthropic.claude*`. `model` = ID do modelo ou do inference profile. |
 | `openai_compatible` | `OPENAI_COMPATIBLE_API_KEY` (opcional) | **obrigatório** (ex.: `http://localhost:11434/v1`) | `system_fingerprint`, se retornado | Ollama, vLLM, gateways próprios. Sem chave, nenhum cabeçalho de autenticação é enviado. |
 
+- **`init` / `scan`:** a IA que gera schemas e casos usa o mesmo mecanismo de provedores. Por padrão, escolhe o primeiro provedor com chave no ambiente (ordem: `openai` → `anthropic` → `gemini` → `maritaca` → `bedrock`), considerando só os que têm modelo padrão conhecido (`gpt-4o-mini`, `claude-opus-5-5`, `gemini-3.8-flash`). Os demais exigem `--model`. Também é possível escolher com `--provider`, `--model` e `--base-url`. O provedor e o modelo escolhidos viram `defaults` no YAML; os contratos não fixam modelo. O workflow do GitHub gerado inclui os secrets do provedor em uso.
 - **Retry:** apenas falhas transitórias (429, 5xx, timeout, rede), com backoff exponencial até `retries`. Erros 4xx falham na hora.
 - **Recusas/bloqueios** do provedor (Anthropic `stop_reason: refusal`; Gemini `SAFETY` e afins) contam como `PROVIDER_ERROR` no caso.
 - **Raciocínio interno** (blocos `thinking` da Anthropic, partes `thought` do Gemini) é descartado; só o texto final é validado. Tokens de raciocínio contam como saída no custo.

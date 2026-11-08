@@ -40,21 +40,30 @@ async function readErrorBody(response: Response): Promise<string> {
   }
 }
 
+/**
+ * Cabeçalhos fixos ou calculados por tentativa a partir do corpo serializado
+ * (necessário para assinaturas como a AWS SigV4, que dependem do corpo e do horário).
+ */
+export type RequestHeaders =
+  | Record<string, string>
+  | ((serializedBody: string) => Record<string, string>);
+
 async function attemptOnce(
   url: string,
-  headers: Record<string, string>,
-  body: unknown,
+  headers: RequestHeaders,
+  serializedBody: string,
   timeoutMs: number
 ): Promise<PostJsonResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const startTime = performance.now();
+  const resolvedHeaders = typeof headers === 'function' ? headers(serializedBody) : headers;
 
   try {
     const response = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...headers },
-      body: JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', ...resolvedHeaders },
+      body: serializedBody,
       signal: controller.signal,
     });
     const latencyMs = Math.round(performance.now() - startTime);
@@ -88,15 +97,16 @@ async function attemptOnce(
 
 export async function postJsonWithRetry(
   url: string,
-  headers: Record<string, string>,
+  headers: RequestHeaders,
   body: unknown,
   options: PostJsonOptions
 ): Promise<PostJsonResult> {
+  const serializedBody = JSON.stringify(body);
   let attempt = 0;
 
   while (true) {
     try {
-      return await attemptOnce(url, headers, body, options.timeoutMs);
+      return await attemptOnce(url, headers, serializedBody, options.timeoutMs);
     } catch (err) {
       const retryable = err instanceof ProviderHttpError && err.retryable;
       if (!retryable || attempt >= options.retries) throw err;

@@ -12,6 +12,8 @@ export const translations = {
       'Environment variable {env} is not set (required by provider "{provider}" in contract "{slug}").',
     baseUrlMissing:
       'Provider "{provider}" requires "base_url" (contract "{slug}"). Example: {example}',
+    regionMissing:
+      'Provider "{provider}" needs an AWS region (contract "{slug}"): set AWS_REGION (e.g. sa-east-1) or "base_url" such as {example}',
     insecureApiUrl: 'Security Error: api_url must use HTTPS (HTTP is only allowed for localhost).',
     projectMismatch:
       'Project mismatch: the provided token belongs to "{serverProject}", but promptcheck.yaml specifies "{localProject}".',
@@ -42,6 +44,8 @@ export const translations = {
       'Variável de ambiente {env} não está definida (exigida pelo provedor "{provider}" no contrato "{slug}").',
     baseUrlMissing:
       'O provedor "{provider}" exige "base_url" (contrato "{slug}"). Exemplo: {example}',
+    regionMissing:
+      'O provedor "{provider}" precisa de uma região AWS (contrato "{slug}"): defina AWS_REGION (ex.: sa-east-1) ou um "base_url" como {example}',
     insecureApiUrl:
       'Erro de Segurança: api_url deve utilizar HTTPS (HTTP é permitido exclusivamente para localhost).',
     projectMismatch:
