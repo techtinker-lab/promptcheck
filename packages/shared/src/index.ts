@@ -14,5 +14,6 @@ export * from './schemas/billing.js';
 
 // Utilities
 export * from './utils/secrets.js';
+export * from './utils/pii.js';
 export * from './utils/canonical-hash.js';
 export * from './utils/jsonpath.js';

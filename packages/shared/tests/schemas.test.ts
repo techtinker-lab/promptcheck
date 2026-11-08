@@ -36,6 +36,20 @@ describe('Zod Strict Schemas', () => {
     expect(AssertionSchema.safeParse(invalidAssertion).success).toBe(false);
   });
 
+  it('validates the "no_pii" assertion and its optional type filter', () => {
+    expect(AssertionSchema.safeParse({ type: 'no_pii', path: '$' }).success).toBe(true);
+    expect(
+      AssertionSchema.safeParse({ type: 'no_pii', path: '$', types: ['CPF', 'EMAIL'] }).success
+    ).toBe(true);
+    expect(AssertionSchema.safeParse({ type: 'no_pii', path: '$', types: ['RG'] }).success).toBe(
+      false
+    );
+    expect(AssertionSchema.safeParse({ type: 'no_pii', path: '$', types: [] }).success).toBe(false);
+    expect(AssertionSchema.safeParse({ type: 'no_pii', path: '$', value: 'x' }).success).toBe(
+      false
+    );
+  });
+
   it('validates a valid RunReportPayload', () => {
     const payload = {
       project_slug: 'extrator-nf',

@@ -262,8 +262,9 @@ Analise o código-fonte de um endpoint/serviço de IA fornecido pelo usuário e 
      }
    ]
    REGRAS CRÍTICAS PARA "assertions":
-   - "type" DEVE ser apenas um destes: "equals", "not_null", "contains", "in_enum".
+   - "type" DEVE ser apenas um destes: "equals", "not_null", "contains", "in_enum", "no_pii".
    - Se usar "not_null", envie APENAS { "type": "not_null", "path": "$.nome_do_campo" } (sem "value").
+   - Se o prompt lida com dados de pessoas (clientes, pacientes, usuários) e a resposta NÃO deve repeti-los, inclua { "type": "no_pii", "path": "$" } (sem "value"). Ele falha se a resposta contiver CPF, CNPJ, e-mail, telefone ou cartão.
    - Se usar "equals", envie { "type": "equals", "path": "$.nome_do_campo", "value": ... } apenas quando o valor exato for 100% previsível pelo input. Prefira "not_null" ou "in_enum" para evitar falsos negativos!
    - Em "input", inclua todas as variáveis {{variavel}} presentes no prompt extraído.`;
 

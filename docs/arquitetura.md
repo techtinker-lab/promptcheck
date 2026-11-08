@@ -167,12 +167,14 @@ promptcheck/
     { "type": "not_null", "path": "$.valor_total" },
     { "type": "contains", "path": "$.descricao", "value": "nota" },
     { "type": "regex",    "path": "$.cnpj", "value": "^\\d{14}$" },
-    { "type": "in_enum",  "path": "$.status", "value": ["PAGO", "PENDENTE"] }
+    { "type": "in_enum",  "path": "$.status", "value": ["PAGO", "PENDENTE"] },
+    { "type": "no_pii",   "path": "$" }   // ou "types": ["CPF", "EMAIL"] para restringir
   ]
 }
 ```
 
 - `path`: subconjunto de JSONPath (`$.a.b`, `$.itens[0].valor`), resolvido nativamente pela CLI (sem dependência externa).
+- `no_pii`: falha se o valor no `path` contiver dados pessoais (`CPF`, `CNPJ`, `EMAIL`, `PHONE_BR`, `CREDIT_CARD`), detectados por `detectPii` (`packages/shared/src/utils/pii.ts`). CPF, CNPJ (inclusive alfanumérico) e cartão só contam com dígito verificador válido; e-mails em domínios reservados para testes (`example.com`, `exemplo.com.br`, `.test`) são ignorados. O erro informa só os tipos encontrados em `received_type` (ex.: `CPF,EMAIL`), nunca o valor. Caminho inexistente passa; combine com `not_null` se o campo for obrigatório.
 - Casos locais recebem IDs prefixados com `local:` e seguem as mesmas regras de privacidade no relatório.
 - LLM-as-a-judge: **fora do MVP**.
 
@@ -300,6 +302,7 @@ Validado por Zod `.strict()` (chaves desconhecidas → `400`). Exemplo de `case_
 
 - **Proibido no payload:** valores recebidos da LLM, texto de prompt, inputs dos casos, chaves de API.
 - O servidor também roda um **detector de segredos** (ex.: `sk-…`, `pck_live_…`, `AKIA…`, `ghp_…`, `-----BEGIN`) sobre todas as strings e rejeita com `422 PAYLOAD_CONTAINS_SECRET`.
+- Em `POST /cli/runs`, o servidor também roda o **detector de PII** (`detectPii`) e rejeita com `422 PAYLOAD_CONTAINS_PII`. A CLI faz as duas verificações **antes** do envio e, se encontrar algo, não envia o relatório. O `POST /cli/sync` não passa pelo detector de PII, porque recebe casos de teste com dados fictícios.
 - Strings têm tamanho máximo; arrays têm limite de itens; corpo limitado (ver §9).
 
 ---

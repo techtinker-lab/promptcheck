@@ -131,8 +131,17 @@ export function ContractModal({ contract, onClose, onSave, isSaving }: ContractM
     const updated = [...testCases];
     const item = updated[caseIndex];
     if (item?.assertions?.[assertionIndex]) {
-      const targetAssertion = { ...item.assertions[assertionIndex] } as Record<string, unknown>;
-      targetAssertion[field] = val;
+      let targetAssertion = { ...item.assertions[assertionIndex], [field]: val } as Record<
+        string,
+        unknown
+      >;
+      // Os schemas são .strict(): ao trocar o tipo, mantém só os campos que o novo tipo aceita.
+      if (field === 'type') {
+        const { value, types, ...base } = targetAssertion;
+        targetAssertion = base;
+        if (val !== 'not_null' && val !== 'no_pii') targetAssertion.value = value ?? '';
+        if (val === 'no_pii' && types !== undefined) targetAssertion.types = types;
+      }
       item.assertions[assertionIndex] = targetAssertion as unknown as Assertion;
       setTestCases(updated);
     }
@@ -393,6 +402,7 @@ export function ContractModal({ contract, onClose, onSave, isSaving }: ContractM
                           <option value="not_null">not_null</option>
                           <option value="regex">regex</option>
                           <option value="in_enum">in_enum</option>
+                          <option value="no_pii">no_pii</option>
                         </select>
 
                         <input
@@ -403,7 +413,7 @@ export function ContractModal({ contract, onClose, onSave, isSaving }: ContractM
                           className="w-32 bg-zinc-950 border border-zinc-800 rounded px-2 py-1 text-xs text-zinc-200 font-mono"
                         />
 
-                        {ass.type !== 'not_null' && (
+                        {ass.type !== 'not_null' && ass.type !== 'no_pii' && (
                           <input
                             type="text"
                             value={String('value' in ass ? (ass.value ?? '') : '')}

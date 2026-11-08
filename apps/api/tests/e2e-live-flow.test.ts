@@ -135,6 +135,44 @@ describe('E2E Live Flow — Auth, Projects, Contracts, CLI Run, and Drift Detect
   // 5. CLI Run 1: Baseline Execution (Passing, No Drift)
   const promptHash = '11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff';
 
+  it('rejects CLI runs carrying personal data with 422 PAYLOAD_CONTAINS_PII', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/cli/runs',
+      headers: {
+        authorization: `Bearer ${projectToken}`,
+      },
+      payload: {
+        project_slug: projectSlug,
+        branch: 'main',
+        commit_sha: '1111111111111111111111111111111111111111',
+        cli_version: '0.1.0',
+        executed_at: new Date().toISOString(),
+        contracts: [
+          {
+            slug: 'classificador-chamados',
+            contract_version: 1,
+            provider: 'openai',
+            model: 'gpt-4o-mini',
+            prompt_hash: promptHash,
+            total_cases: 1,
+            passed_cases: 1,
+            failed_cases: 0,
+            pass_rate: 100,
+            avg_latency_ms: 220,
+            case_results: [
+              { case_id: 'cliente-529.982.247-25', status: 'pass', latency_ms: 220, errors: [] },
+            ],
+          },
+        ],
+      },
+    });
+
+    expect(res.statusCode).toBe(422);
+    expect(res.json().error.code).toBe('PAYLOAD_CONTAINS_PII');
+    expect(res.body).not.toContain('529.982.247-25');
+  });
+
   it('records Run 1 (baseline) from CLI and returns pass status without drift', async () => {
     const res = await app.inject({
       method: 'POST',

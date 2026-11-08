@@ -1,4 +1,10 @@
-import { type Assertion, type CaseError, ErrorCodes, resolveJsonPath } from '@promptcheck/shared';
+import {
+  type Assertion,
+  type CaseError,
+  ErrorCodes,
+  detectPii,
+  resolveJsonPath,
+} from '@promptcheck/shared';
 
 function getType(val: unknown): string {
   if (val === null) return 'null';
@@ -91,6 +97,22 @@ export function evaluateAssertion(assertion: Assertion, parsedJson: unknown): Ca
           rule_violated: 'in_enum',
           expected_type: 'enum',
           received_type: actualType,
+        };
+      }
+      return null;
+    }
+
+    case 'no_pii': {
+      // Caminho ausente = nada a inspecionar. Para exigir o campo, combine com "not_null".
+      const found = detectPii(actualValue, { types: assertion.types });
+      if (found.length > 0) {
+        return {
+          code: ErrorCodes.ASSERTION_FAILED,
+          json_path: assertion.path,
+          rule_violated: 'no_pii',
+          expected_type: 'no_pii',
+          // Apenas os TIPOS de dado encontrados (ex.: "CPF,EMAIL"), nunca o valor.
+          received_type: found.join(','),
         };
       }
       return null;

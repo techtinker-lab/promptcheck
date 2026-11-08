@@ -22,6 +22,8 @@ export const translations = {
     exitCodeFail: 'Test suite failed because pass rate fell below the fail_under threshold.',
     uploadSuccess: 'Results uploaded to PromptCheck SaaS Dashboard:',
     uploadSkipped: 'Upload skipped (--no-upload flag enabled).',
+    uploadBlockedSensitive:
+      'Upload blocked: the report contains sensitive data ({types}). Nothing was sent. Check slugs, case IDs and branch names.',
   },
   pt: {
     initSuccess: 'Configuração do PromptCheck inicializada em promptcheck.yaml',
@@ -49,6 +51,8 @@ export const translations = {
       'A suíte de testes falhou pois a taxa de sucesso ficou abaixo do limiar fail_under.',
     uploadSuccess: 'Resultados enviados para o Dashboard do PromptCheck:',
     uploadSkipped: 'Envio ignorado (flag --no-upload ativa).',
+    uploadBlockedSensitive:
+      'Envio bloqueado: o relatório contém dados sensíveis ({types}). Nada foi enviado. Verifique slugs, IDs de casos e nomes de branch.',
   },
 } as const;
 

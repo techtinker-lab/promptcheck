@@ -7,6 +7,7 @@ import {
   RunReportPayloadSchema,
   type TestCase,
   canonicalHash,
+  detectPii,
   detectSecrets,
 } from '@promptcheck/shared';
 import { and, desc, eq, inArray } from 'drizzle-orm';
@@ -367,6 +368,18 @@ export const cliRoutes: FastifyPluginAsync = async (fastify) => {
             error: {
               code: ErrorCodes.PAYLOAD_CONTAINS_SECRET,
               message: `O payload contém segredos ou credenciais expostas (${detectedSecrets.join(', ')}). A requisição foi bloqueada pelo SaaS.`,
+            },
+          });
+        }
+
+        // 1b. DETECTOR DE PII (LGPD): o relatório só pode conter metadados de engenharia.
+        // Não se aplica ao /sync, que recebe casos de teste com dados fictícios por definição.
+        const detectedPii = detectPii(request.body);
+        if (detectedPii.length > 0) {
+          return reply.status(422).send({
+            error: {
+              code: ErrorCodes.PAYLOAD_CONTAINS_PII,
+              message: `O payload contém dados pessoais (${detectedPii.join(', ')}). Relatórios devem conter apenas metadados de engenharia.`,
             },
           });
         }

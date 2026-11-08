@@ -77,4 +77,43 @@ describe('CLI Deterministic Assertions & Privacy', () => {
       )
     ).not.toBeNull();
   });
+
+  describe('"no_pii" assertion', () => {
+    const leakyJson = {
+      resumo: 'Cliente atendido com sucesso.',
+      contato: 'Falar com maria.silva@gmail.com ou (11) 98765-4321',
+      documento: 'CPF 529.982.247-25',
+    };
+
+    it('passes when the inspected value has no personal data', () => {
+      expect(evaluateAssertion({ type: 'no_pii', path: '$.resumo' }, leakyJson)).toBeNull();
+      expect(evaluateAssertion({ type: 'no_pii', path: '$' }, sampleJson)).toBeNull();
+    });
+
+    it('passes when the path does not exist', () => {
+      expect(evaluateAssertion({ type: 'no_pii', path: '$.inexistente' }, leakyJson)).toBeNull();
+    });
+
+    it('fails reporting only the PII types, never the raw values', () => {
+      const error = evaluateAssertion({ type: 'no_pii', path: '$' }, leakyJson);
+      expect(error).toEqual({
+        code: 'ASSERTION_FAILED',
+        json_path: '$',
+        rule_violated: 'no_pii',
+        expected_type: 'no_pii',
+        received_type: 'CPF,EMAIL,PHONE_BR',
+      });
+      expect(JSON.stringify(error)).not.toContain('529.982.247-25');
+      expect(JSON.stringify(error)).not.toContain('maria.silva');
+    });
+
+    it('respects the "types" filter', () => {
+      expect(
+        evaluateAssertion({ type: 'no_pii', path: '$', types: ['CREDIT_CARD'] }, leakyJson)
+      ).toBeNull();
+      expect(
+        evaluateAssertion({ type: 'no_pii', path: '$', types: ['CPF'] }, leakyJson)?.received_type
+      ).toBe('CPF');
+    });
+  });
 });

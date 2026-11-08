@@ -11,6 +11,8 @@ import {
   type RunReportResponse,
   type TestCase,
   canonicalHash,
+  detectPii,
+  detectSecrets,
 } from '@promptcheck/shared';
 import pc from 'picocolors';
 import YAML from 'yaml';
@@ -350,34 +352,45 @@ export async function runTest(options: TestCommandOptions): Promise<void> {
 
     const runsUrl = new URL('/api/v1/cli/runs', config.api_url);
 
-    try {
-      const uploadRes = await fetch(runsUrl.toString(), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(payload),
-      });
+    // Privacy by Design: checa localmente, para que dados sensíveis nem cheguem a sair da máquina.
+    const sensitiveTypes = [...detectSecrets(payload), ...detectPii(payload)];
 
-      if (uploadRes.ok) {
-        uploadData = (await uploadRes.json()) as RunReportResponse;
-        console.log(pc.gray(`\n☁ ${t('uploadSuccess')}`));
-        console.log(pc.cyan(`  ${uploadData.dashboard_url}\n`));
+    if (sensitiveTypes.length > 0) {
+      console.error(
+        pc.yellow(`⚠ ${t('uploadBlockedSensitive', { types: sensitiveTypes.join(', ') })}`)
+      );
+    } else {
+      try {
+        const uploadRes = await fetch(runsUrl.toString(), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(payload),
+        });
 
-        if (uploadData.drift_detected) {
-          console.log(pc.yellow(`⚠ ${t('contractDrift')}: verifique os detalhes no dashboard.`));
+        if (uploadRes.ok) {
+          uploadData = (await uploadRes.json()) as RunReportResponse;
+          console.log(pc.gray(`\n☁ ${t('uploadSuccess')}`));
+          console.log(pc.cyan(`  ${uploadData.dashboard_url}\n`));
+
+          if (uploadData.drift_detected) {
+            console.log(pc.yellow(`⚠ ${t('contractDrift')}: verifique os detalhes no dashboard.`));
+          }
+        } else {
+          const err = (await uploadRes.json()) as { error?: { message?: string } };
+          console.error(
+            pc.yellow(`⚠ Falha ao enviar telemetria: ${err.error?.message || uploadRes.statusText}`)
+          );
         }
-      } else {
-        const err = (await uploadRes.json()) as { error?: { message?: string } };
+      } catch (err) {
         console.error(
-          pc.yellow(`⚠ Falha ao enviar telemetria: ${err.error?.message || uploadRes.statusText}`)
+          pc.yellow(
+            `⚠ Não foi possível conectar ao SaaS para telemetria: ${(err as Error).message}`
+          )
         );
       }
-    } catch (err) {
-      console.error(
-        pc.yellow(`⚠ Não foi possível conectar ao SaaS para telemetria: ${(err as Error).message}`)
-      );
     }
   } else if (options.noUpload) {
     console.log(pc.gray(`ℹ ${t('uploadSkipped')}`));
