@@ -15,7 +15,7 @@
 | Binário da CLI | `promptcheck` (`npx @techtinker/promptcheck init` / `test`) |
 | Arquivo de configuração local | `promptcheck.yaml` |
 | Variável de ambiente do token | `PROMPTCHECK_TOKEN` |
-| Variável de ambiente do provedor | `OPENAI_API_KEY` |
+| Variável de ambiente do provedor | `OPENAI_API_KEY` (padrão; cada provedor tem a sua — ver §5.1.1) |
 | Prefixo do Project Token | `pck_live_` |
 
 ---
@@ -188,8 +188,9 @@ project: "meu-sistema-ia"          # slug do projeto no SaaS; conferido contra o
 # api_url: https://api.promptcheck.techtinker.com.br   # opcional; só HTTPS (http apenas para localhost)
 
 defaults:
-  provider: "openai"
+  provider: "openai"               # openai | azure_openai | anthropic | gemini | maritaca | openai_compatible
   model: "gpt-4o-mini"
+  # api_key_env: MINHA_CHAVE       # opcional: NOME da variável de ambiente com a chave (nunca a chave)
   temperature: 0.0
   response_format: "json_object"   # json_object | json_schema (espelhar a produção)
   concurrency: 5                   # global: máximo de requisições simultâneas
@@ -197,7 +198,7 @@ defaults:
   timeout_ms: 30000
   retries: 3                       # backoff exponencial em 429 / 5xx
   # max_tokens: 1024
-  # base_url: https://meu-gateway-compativel/v1   # APIs compatíveis com OpenAI
+  # base_url: https://meu-gateway-compativel/v1   # obrigatório em azure_openai e openai_compatible
 
 contracts:
   - slug: "extrator-nota-fiscal"   # = contracts.slug cadastrado no SaaS
@@ -218,7 +219,24 @@ contracts:
   - `concurrency` é **apenas global** (só em `defaults`).
   - A flag `--fail-under` da CLI sobrescreve todos os valores.
 - **`project`:** a resposta de `GET /api/v1/cli/contracts` inclui o `slug` do projeto dono do token. Se for diferente do `project` do YAML, a CLI aborta com `PROJECT_MISMATCH`, o que protege contra o uso do token de outro projeto.
-- **Tokens nunca ficam no YAML.** `PROMPTCHECK_TOKEN` e `OPENAI_API_KEY` vêm de variáveis de ambiente / secrets do CI. O `init` gera o template e garante que `.env` está no `.gitignore`.
+- **Tokens nunca ficam no YAML.** `PROMPTCHECK_TOKEN` e as chaves dos provedores vêm de variáveis de ambiente / secrets do CI. O YAML só pode citar o **nome** de uma variável (`api_key_env`). O `init` gera o template e garante que `.env` está no `.gitignore`.
+
+### 5.1.1 Provedores de IA
+
+Cada contrato pode usar um provedor diferente (`provider` no contrato ou em `defaults`). Antes de qualquer chamada, a CLI confere chaves e `base_url` de **todos** os contratos selecionados e lista todas as pendências de uma vez (exit code 1). Todos os adaptadores usam `fetch` nativo, sem SDKs (`packages/cli/src/providers/`).
+
+| `provider` | Variável de ambiente | `base_url` | Fingerprint de drift | Observações |
+| --- | --- | --- | --- | --- |
+| `openai` | `OPENAI_API_KEY` | padrão `https://api.openai.com/v1` | `system_fingerprint` | — |
+| `azure_openai` | `AZURE_OPENAI_API_KEY` | **obrigatório**: `https://<recurso>.openai.azure.com/openai/v1` | `system_fingerprint` | API v1 (sem `api-version`); `model` = nome do deployment. Escolha a região (ex.: Brazil South) no recurso. |
+| `anthropic` | `ANTHROPIC_API_KEY` | padrão `https://api.anthropic.com/v1` | — (não exposto) | `anthropic-version: 2026-10-21`. **`temperature` é ignorado** (a API rejeita parâmetros de amostragem). `json_schema` usa `output_config.format`, com o schema adaptado (sem `minLength`, `minimum` etc. e com `additionalProperties: false`); o schema original continua validado localmente. `max_tokens` padrão: 16000. |
+| `gemini` | `GEMINI_API_KEY` ou `GOOGLE_API_KEY` | padrão `https://generativelanguage.googleapis.com/v1beta` | `modelVersion` | Endpoint `models.generateContent`; `json_schema` via `responseJsonSchema`. |
+| `maritaca` | `MARITACA_API_KEY` | padrão `https://chat.maritaca.ai/api` | `system_fingerprint`, se retornado | Endpoint compatível com OpenAI (modelos Sabiá). |
+| `openai_compatible` | `OPENAI_COMPATIBLE_API_KEY` (opcional) | **obrigatório** (ex.: `http://localhost:11434/v1`) | `system_fingerprint`, se retornado | Ollama, vLLM, gateways próprios. Sem chave, nenhum cabeçalho de autenticação é enviado. |
+
+- **Retry:** apenas falhas transitórias (429, 5xx, timeout, rede), com backoff exponencial até `retries`. Erros 4xx falham na hora.
+- **Recusas/bloqueios** do provedor (Anthropic `stop_reason: refusal`; Gemini `SAFETY` e afins) contam como `PROVIDER_ERROR` no caso.
+- **Raciocínio interno** (blocos `thinking` da Anthropic, partes `thought` do Gemini) é descartado; só o texto final é validado. Tokens de raciocínio contam como saída no custo.
 
 ### 5.2 Montagem da requisição
 - **`prompt_file`** (obrigatório): template com placeholders `{{variavel}}`, preenchidos com o `input` do caso de teste e enviados como mensagem `user`.

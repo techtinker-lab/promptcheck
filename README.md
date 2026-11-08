@@ -33,6 +33,28 @@ npx @techtinker/promptcheck test
 
 > 💡 **Dica:** O `promptcheck` carrega automaticamente variáveis de ambiente do seu `.env.local` ou `.env` (como `OPENAI_API_KEY`).
 
+### 🌐 Provedores suportados
+
+Defina `provider` em `defaults` ou em cada contrato. Dá para misturar provedores no mesmo projeto:
+
+| `provider` | Chave (variável de ambiente) | Uso típico |
+| --- | --- | --- |
+| `openai` | `OPENAI_API_KEY` | API da OpenAI |
+| `azure_openai` | `AZURE_OPENAI_API_KEY` + `base_url` | Azure OpenAI com dados na região Brazil South |
+| `anthropic` | `ANTHROPIC_API_KEY` | Modelos Claude |
+| `gemini` | `GEMINI_API_KEY` | Modelos Gemini (Google AI Studio) |
+| `maritaca` | `MARITACA_API_KEY` | Modelos Sabiá, da Maritaca AI (Brasil) |
+| `openai_compatible` | opcional + `base_url` | Modelos próprios (Ollama, vLLM, gateways) |
+
+```yaml
+defaults:
+  provider: azure_openai
+  base_url: https://meu-recurso.openai.azure.com/openai/v1
+  model: meu-deployment-gpt
+```
+
+Detalhes por provedor em [docs/arquitetura.md](docs/arquitetura.md#511-provedores-de-ia).
+
 ---
 
 ## 📐 Como Funciona o `source_file` (Live Code Binding)

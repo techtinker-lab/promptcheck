@@ -10,13 +10,18 @@ export interface ProviderCallParams {
   jsonSchema?: Record<string, unknown> | undefined;
   contractSlug: string;
   baseUrl?: string | undefined;
-  apiKey: string;
+  /** Opcional: endpoints locais compatíveis com OpenAI (ex.: Ollama) não exigem chave. */
+  apiKey?: string | undefined;
   timeoutMs: number;
   retries: number;
 }
 
 export interface ProviderResponse {
   rawContent: string;
+  /**
+   * Identificador da versão concreta do modelo que respondeu, usado na detecção de drift
+   * (OpenAI: `system_fingerprint`; Gemini: `modelVersion`). `null` quando o provedor não expõe.
+   */
   systemFingerprint: string | null;
   latencyMs: number;
   inputTokens: number;

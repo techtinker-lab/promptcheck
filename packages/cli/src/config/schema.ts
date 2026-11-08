@@ -1,5 +1,17 @@
 import { CreateTestCaseInputSchema } from '@promptcheck/shared';
 import { z } from 'zod';
+import { PROVIDER_IDS } from '../providers/registry.js';
+
+export const ProviderIdEnum = z.enum(PROVIDER_IDS);
+
+// Só o NOME da variável de ambiente; a chave em si nunca fica no promptcheck.yaml (commitado).
+const ApiKeyEnvSchema = z
+  .string()
+  .max(100)
+  .regex(
+    /^[A-Z_][A-Z0-9_]*$/,
+    'api_key_env deve ser o NOME de uma variável de ambiente (ex.: MINHA_CHAVE), nunca a chave'
+  );
 
 export const ResponseFormatEnum = z.enum(['json_object', 'json_schema']);
 export type ResponseFormat = z.infer<typeof ResponseFormatEnum>;
@@ -13,7 +25,7 @@ export const PricingFallbackEntrySchema = z
 
 export const DefaultsConfigSchema = z
   .object({
-    provider: z.string().default('openai'),
+    provider: ProviderIdEnum.default('openai'),
     model: z.string().default('gpt-4o-mini'),
     temperature: z.number().min(0).max(2).default(0.0),
     response_format: ResponseFormatEnum.default('json_object'),
@@ -23,6 +35,7 @@ export const DefaultsConfigSchema = z
     retries: z.number().int().min(0).max(10).default(3),
     max_tokens: z.number().int().positive().optional(),
     base_url: z.string().url().optional(),
+    api_key_env: ApiKeyEnvSchema.optional(),
   })
   .strict();
 
@@ -38,7 +51,7 @@ export const ContractConfigSchema = z
     system_file: z.string().optional(),
     schema: z.record(z.unknown()).optional(),
     cases: z.array(CreateTestCaseInputSchema).optional(),
-    provider: z.string().optional(),
+    provider: ProviderIdEnum.optional(),
     model: z.string().optional(),
     temperature: z.number().min(0).max(2).optional(),
     response_format: ResponseFormatEnum.optional(),
@@ -47,6 +60,7 @@ export const ContractConfigSchema = z
     retries: z.number().int().min(0).max(10).optional(),
     max_tokens: z.number().int().positive().optional(),
     base_url: z.string().url().optional(),
+    api_key_env: ApiKeyEnvSchema.optional(),
     local_cases: z.string().optional(),
   })
   .strict()

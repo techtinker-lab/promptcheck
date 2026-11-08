@@ -1,9 +1,42 @@
+import {
+  ProviderHttpError,
+  asArray,
+  asNumber,
+  asRecord,
+  postJsonWithRetry,
+  trimTrailingSlashes,
+} from './http.js';
 import type { ProviderAdapter, ProviderCallParams, ProviderResponse } from './types.js';
 
+export interface OpenAIChatAdapterOptions {
+  /** URL usada quando o contrato não define `base_url`. */
+  defaultBaseUrl?: string;
+  /** Monta o cabeçalho de autenticação a partir da chave (padrão: `Authorization: Bearer`). */
+  authHeaders?: (apiKey: string) => Record<string, string>;
+}
+
+const bearerAuth = (apiKey: string): Record<string, string> => ({
+  Authorization: `Bearer ${apiKey}`,
+});
+
+/**
+ * Adaptador para a API Chat Completions da OpenAI e de qualquer serviço compatível
+ * (Azure OpenAI v1, Maritaca, Ollama, vLLM...). Muda apenas a URL base e a autenticação.
+ */
 export class OpenAIAdapter implements ProviderAdapter {
+  private readonly defaultBaseUrl: string | undefined;
+  private readonly authHeaders: (apiKey: string) => Record<string, string>;
+
+  constructor(options: OpenAIChatAdapterOptions = { defaultBaseUrl: 'https://api.openai.com/v1' }) {
+    this.defaultBaseUrl = options.defaultBaseUrl;
+    this.authHeaders = options.authHeaders ?? bearerAuth;
+  }
+
   async call(params: ProviderCallParams): Promise<ProviderResponse> {
-    const baseUrl = (params.baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
-    const endpoint = `${baseUrl}/chat/completions`;
+    const baseUrl = params.baseUrl || this.defaultBaseUrl;
+    if (!baseUrl) {
+      throw new ProviderHttpError('base_url não configurado para este provedor', null, false);
+    }
 
     const messages: { role: string; content: string }[] = [];
     if (params.systemPrompt) {
@@ -11,7 +44,6 @@ export class OpenAIAdapter implements ProviderAdapter {
     }
     messages.push({ role: 'user', content: params.userPrompt });
 
-    // Monta o payload de requisição
     const requestBody: Record<string, unknown> = {
       model: params.model,
       messages,
@@ -35,82 +67,25 @@ export class OpenAIAdapter implements ProviderAdapter {
       };
     }
 
-    let lastError: Error | null = null;
-    let attempt = 0;
+    const { data, latencyMs } = await postJsonWithRetry(
+      `${trimTrailingSlashes(baseUrl)}/chat/completions`,
+      params.apiKey ? this.authHeaders(params.apiKey) : {},
+      requestBody,
+      { timeoutMs: params.timeoutMs, retries: params.retries }
+    );
 
-    while (attempt <= params.retries) {
-      const controller = new AbortController();
-      const timeoutTimer = setTimeout(() => controller.abort(), params.timeoutMs);
-      const startTime = performance.now();
+    const body = asRecord(data);
+    const firstChoice = asRecord(asArray(body.choices)[0]);
+    const content = asRecord(firstChoice.message).content;
+    const usage = asRecord(body.usage);
+    const fingerprint = body.system_fingerprint;
 
-      try {
-        const response = await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${params.apiKey}`,
-          },
-          body: JSON.stringify(requestBody),
-          signal: controller.signal,
-        });
-
-        clearTimeout(timeoutTimer);
-        const latencyMs = Math.round(performance.now() - startTime);
-
-        if (response.ok) {
-          const data = (await response.json()) as {
-            choices?: { message?: { content?: string } }[];
-            system_fingerprint?: string | null;
-            usage?: { prompt_tokens?: number; completion_tokens?: number };
-          };
-
-          const rawContent = data.choices?.[0]?.message?.content || '';
-          const systemFingerprint = data.system_fingerprint || null;
-          const inputTokens = data.usage?.prompt_tokens || 0;
-          const outputTokens = data.usage?.completion_tokens || 0;
-
-          return {
-            rawContent,
-            systemFingerprint,
-            latencyMs,
-            inputTokens,
-            outputTokens,
-          };
-        }
-
-        // Erros tratáveis com retry (429 Rate Limit ou 5xx Server Error)
-        if (response.status === 429 || response.status >= 500) {
-          const errorText = await response.text();
-          lastError = new Error(`Provedor retornou status ${response.status}: ${errorText}`);
-
-          if (attempt < params.retries) {
-            attempt++;
-            const backoffMs = Math.min(500 * 2 ** (attempt - 1), 5000);
-            await new Promise((resolve) => setTimeout(resolve, backoffMs));
-            continue;
-          }
-        }
-
-        const errorText = await response.text();
-        throw new Error(`Provedor retornou erro HTTP ${response.status}: ${errorText}`);
-      } catch (err) {
-        clearTimeout(timeoutTimer);
-        const isAbort = err instanceof Error && err.name === 'AbortError';
-        lastError = isAbort
-          ? new Error(`Timeout da requisição excedeu ${params.timeoutMs}ms`)
-          : (err as Error);
-
-        if (attempt < params.retries) {
-          attempt++;
-          const backoffMs = Math.min(500 * 2 ** (attempt - 1), 5000);
-          await new Promise((resolve) => setTimeout(resolve, backoffMs));
-          continue;
-        }
-
-        break;
-      }
-    }
-
-    throw lastError || new Error('Falha desconhecida na chamada ao provedor de IA');
+    return {
+      rawContent: typeof content === 'string' ? content : '',
+      systemFingerprint: typeof fingerprint === 'string' && fingerprint ? fingerprint : null,
+      latencyMs,
+      inputTokens: asNumber(usage.prompt_tokens),
+      outputTokens: asNumber(usage.completion_tokens),
+    };
   }
 }

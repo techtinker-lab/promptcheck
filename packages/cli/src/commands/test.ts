@@ -20,7 +20,7 @@ import { loadConfig } from '../config/loader.js';
 import type { ContractConfig } from '../config/schema.js';
 import { collectGitMetadata } from '../git/info.js';
 import { setLocale, t } from '../i18n/index.js';
-import { OpenAIAdapter } from '../providers/openai.js';
+import { type ProviderResolution, resolveProvider } from '../providers/registry.js';
 import { generateMarkdownSummary } from '../reporter/markdown.js';
 import { printContractResult, printHeader, printSummary } from '../reporter/terminal.js';
 import { runContract } from '../runner/contract-runner.js';
@@ -74,12 +74,50 @@ export async function runTest(options: TestCommandOptions): Promise<void> {
   // 1. Carrega e valida promptcheck.yaml (e carrega .env / .env.local automaticamente)
   const { config, configDir } = loadConfig(options.config);
 
-  // 2. Coleta chaves de ambiente
+  // 2. Coleta chaves de ambiente. Cada contrato pode usar um provedor diferente, então as chaves
+  //    dos provedores são verificadas todas antes de qualquer chamada (falha cedo e de uma vez).
   const token = process.env.PROMPTCHECK_TOKEN;
-  const apiKey = process.env.OPENAI_API_KEY;
+  const selectedContracts = config.contracts.filter(
+    (c) => !options.only || options.only.split(',').includes(c.slug)
+  );
 
-  if (!apiKey) {
-    console.error(pc.red(`\n❌ ${t('apiKeyMissing')}\n`));
+  const providerByContract = new Map<string, Extract<ProviderResolution, { ok: true }>>();
+  const providerErrors: string[] = [];
+  for (const contract of selectedContracts) {
+    const resolution = resolveProvider(
+      {
+        provider: contract.provider || config.defaults.provider,
+        baseUrl: contract.base_url || config.defaults.base_url,
+        apiKeyEnv: contract.api_key_env || config.defaults.api_key_env,
+      },
+      process.env
+    );
+    if (resolution.ok) {
+      providerByContract.set(contract.slug, resolution);
+    } else if (resolution.reason === 'API_KEY_MISSING') {
+      providerErrors.push(
+        t('apiKeyMissing', {
+          env: resolution.envNames.join(' / '),
+          provider: resolution.definition.id,
+          slug: contract.slug,
+        })
+      );
+    } else {
+      providerErrors.push(
+        t('baseUrlMissing', {
+          provider: resolution.definition.id,
+          slug: contract.slug,
+          example: resolution.definition.baseUrlExample ?? '',
+        })
+      );
+    }
+  }
+
+  if (providerErrors.length > 0) {
+    for (const message of new Set(providerErrors)) {
+      console.error(pc.red(`\n❌ ${message}`));
+    }
+    console.error('');
     process.exit(1);
   }
 
@@ -227,7 +265,6 @@ export async function runTest(options: TestCommandOptions): Promise<void> {
   console.log(pc.cyan(`\n⚡ ${t('runningTests')}\n`));
 
   const reports: RunContractReport[] = [];
-  const providerAdapter = new OpenAIAdapter();
 
   const effectiveFailUnder =
     options.failUnder !== undefined ? Number(options.failUnder) : config.defaults.fail_under;
@@ -239,7 +276,8 @@ export async function runTest(options: TestCommandOptions): Promise<void> {
     }
 
     const remoteContract = contractMap.get(contractConfig.slug);
-    if (!remoteContract) {
+    const resolvedProvider = providerByContract.get(contractConfig.slug);
+    if (!remoteContract || !resolvedProvider) {
       console.log(pc.yellow(`⚠ Contrato "${contractConfig.slug}" não encontrado. Pulando...`));
       continue;
     }
@@ -307,8 +345,8 @@ export async function runTest(options: TestCommandOptions): Promise<void> {
       userPromptTemplate,
       promptHash,
       contractVersion: remoteContract.version,
-      apiKey,
-      providerAdapter,
+      apiKey: resolvedProvider.apiKey,
+      providerAdapter: resolvedProvider.definition.createAdapter(),
       pricingTable,
       pricingFallback: config.pricing_fallback,
     });

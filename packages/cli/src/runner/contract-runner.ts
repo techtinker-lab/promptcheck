@@ -31,7 +31,7 @@ export interface RunContractOptions {
   userPromptTemplate: string;
   promptHash: string;
   contractVersion: number;
-  apiKey: string;
+  apiKey: string | undefined;
   providerAdapter: ProviderAdapter;
   pricingTable: PricingTable;
   pricingFallback?: Record<string, { input_per_1m: number; output_per_1m: number }> | undefined;

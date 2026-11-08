@@ -8,7 +8,10 @@ export const translations = {
     configNotFound: 'Configuration file promptcheck.yaml not found. Run "promptcheck init" first.',
     configInvalid: 'Invalid configuration in promptcheck.yaml',
     tokenMissing: 'Environment variable PROMPTCHECK_TOKEN is not set.',
-    apiKeyMissing: 'Environment variable OPENAI_API_KEY is not set.',
+    apiKeyMissing:
+      'Environment variable {env} is not set (required by provider "{provider}" in contract "{slug}").',
+    baseUrlMissing:
+      'Provider "{provider}" requires "base_url" (contract "{slug}"). Example: {example}',
     insecureApiUrl: 'Security Error: api_url must use HTTPS (HTTP is only allowed for localhost).',
     projectMismatch:
       'Project mismatch: the provided token belongs to "{serverProject}", but promptcheck.yaml specifies "{localProject}".',
@@ -35,7 +38,10 @@ export const translations = {
       'Arquivo de configuração promptcheck.yaml não encontrado. Execute "promptcheck init" primeiro.',
     configInvalid: 'Configuração inválida no promptcheck.yaml',
     tokenMissing: 'Variável de ambiente PROMPTCHECK_TOKEN não está definida.',
-    apiKeyMissing: 'Variável de ambiente OPENAI_API_KEY não está definida.',
+    apiKeyMissing:
+      'Variável de ambiente {env} não está definida (exigida pelo provedor "{provider}" no contrato "{slug}").',
+    baseUrlMissing:
+      'O provedor "{provider}" exige "base_url" (contrato "{slug}"). Exemplo: {example}',
     insecureApiUrl:
       'Erro de Segurança: api_url deve utilizar HTTPS (HTTP é permitido exclusivamente para localhost).',
     projectMismatch:
