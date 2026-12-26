@@ -197,7 +197,7 @@ jobs:
           GEMINI_TRUST_WORKSPACE: 'true'
           GEMINI_CLI_TRUST_WORKSPACE: 'true'
 
-      - name: Fallback to Direct Gemini REST + GitHub Models (free single-shot)
+      - name: Fallback to Direct Gemini REST + GitHub Models (surgical patches)
         id: gemini_fallback
         if: steps.gemini_try1.outcome != 'success' && steps.gemini_try2.outcome != 'success'
         continue-on-error: true
@@ -213,29 +213,32 @@ jobs:
 
             const skipDirs = new Set(["node_modules", ".git", "dist", "build", ".next", ".vercel", "coverage", "video"]);
             const allowExt = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".json", ".md", ".css", ".html"]);
-            const files = [];
-            let totalChars = 0;
 
-            function walk(dir) {
-              for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-                if (files.length >= 20 || totalChars >= 22000) return;
-                if (ent.name.startsWith(".env") || ent.name === "package-lock.json" || ent.name === "pnpm-lock.yaml") continue;
-                const full = path.join(dir, ent.name);
-                const rel = path.relative(process.cwd(), full).replace(/\\/g, "/");
-                if (ent.isDirectory()) {
-                  if (!skipDirs.has(ent.name)) walk(full);
-                  continue;
+            function collectFiles(maxFileSize, maxTotalChars) {
+              const files = [];
+              let totalChars = 0;
+              function walk(dir) {
+                for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+                  if (files.length >= 25 || totalChars >= maxTotalChars) return;
+                  if (ent.name.startsWith(".env") || ent.name === "package-lock.json" || ent.name === "pnpm-lock.yaml") continue;
+                  const full = path.join(dir, ent.name);
+                  const rel = path.relative(process.cwd(), full).replace(/\\/g, "/");
+                  if (ent.isDirectory()) {
+                    if (!skipDirs.has(ent.name)) walk(full);
+                    continue;
+                  }
+                  if (!allowExt.has(path.extname(ent.name).toLowerCase())) continue;
+                  const stat = fs.statSync(full);
+                  if (stat.size > maxFileSize) continue;
+                  const text = fs.readFileSync(full, "utf8");
+                  if (totalChars + text.length > maxTotalChars) continue;
+                  files.push({ path: rel, content: text });
+                  totalChars += text.length;
                 }
-                if (!allowExt.has(path.extname(ent.name).toLowerCase())) continue;
-                const stat = fs.statSync(full);
-                if (stat.size > 16000) continue;
-                const text = fs.readFileSync(full, "utf8");
-                if (totalChars + text.length > 24000) continue;
-                files.push({ path: rel, content: text });
-                totalChars += text.length;
               }
+              walk(process.cwd());
+              return files;
             }
-            walk(process.cwd());
 
             function extractJson(raw) {
               const trimmed = String(raw || "").trim();
@@ -247,33 +250,58 @@ jobs:
               try { return JSON.parse(candidate.slice(start, end + 1)); } catch { return null; }
             }
 
-            function applyEdits(parsed) {
-              const edits = Array.isArray(parsed?.edits) ? parsed.edits : [];
+            function applyChanges(parsed) {
               let applied = 0;
-              for (const edit of edits) {
-                const rel = String(edit.path || "").replace(/^\/+/, "");
+              const patches = Array.isArray(parsed?.patches) ? parsed.patches : [];
+              for (const p of patches) {
+                const rel = String(p.path || "").replace(/^\/+/, "");
                 if (!rel || rel.includes("..") || rel.startsWith(".env") || rel.startsWith(".github/")) continue;
                 const target = path.resolve(process.cwd(), rel);
+                if (!fs.existsSync(target)) continue;
+                const current = fs.readFileSync(target, "utf8");
+                const findStr = String(p.find || "");
+                const replaceStr = String(p.replace ?? "");
+                if (!findStr || !current.includes(findStr)) {
+                  console.warn("PATCH_FIND_NOT_FOUND", rel);
+                  continue;
+                }
+                fs.writeFileSync(target, current.replace(findStr, replaceStr), "utf8");
+                console.log("PATCH_APPLIED", rel);
+                applied++;
+              }
+
+              const newFiles = Array.isArray(parsed?.new_files) ? parsed.new_files : [];
+              for (const nf of newFiles) {
+                const rel = String(nf.path || "").replace(/^\/+/, "");
+                if (!rel || rel.includes("..") || rel.startsWith(".env") || rel.startsWith(".github/")) continue;
+                const target = path.resolve(process.cwd(), rel);
+                if (fs.existsSync(target)) continue;
                 fs.mkdirSync(path.dirname(target), { recursive: true });
-                fs.writeFileSync(target, String(edit.content ?? ""), "utf8");
-                console.log("FALLBACK_APPLIED", rel);
+                fs.writeFileSync(target, String(nf.content ?? ""), "utf8");
+                console.log("NEW_FILE_APPLIED", rel);
                 applied++;
               }
               return applied;
             }
 
             async function runFallback() {
-              const context = files.map((f) => `--- FILE: ${f.path} ---\n${f.content}`).join("\n\n");
               const systemMsg = [
-                "You are a senior software engineer editing a repository.",
-                "Return ONLY valid JSON with shape: {\"edits\": [{\"path\": \"relative/path\", \"content\": \"full file content\"}]}.",
-                "Rules: strict TypeScript, zero em-dashes in user-facing copy, never touch .env* or .github/ workflows.",
-                "Return complete file contents for each edited or created file."
+                "You are a senior software engineer making SURGICAL edits to an existing TypeScript repository.",
+                "Return ONLY valid JSON with shape:",
+                "{\"patches\": [{\"path\": \"relative/path\", \"find\": \"exact existing snippet from the file\", \"replace\": \"replacement snippet\"}], \"new_files\": [{\"path\": \"only/if/brand-new.ts\", \"content\": \"...\"}]}",
+                "CRITICAL RULES:",
+                "1. NEVER overwrite existing files completely or remove existing exports/properties.",
+                "2. Always use \"patches\" with an EXACT verbatim \"find\" snippet copied from the provided file.",
+                "3. Preserve strict TypeScript types, all existing exports, and symmetric bilingual structures if present.",
+                "4. Never use em-dashes in user-facing copy and never touch .env* or .github/ workflows."
               ].join(" ");
-              const userMsg = `Task Type: ${process.env.FALLBACK_TASK_TYPE || "feature"}\nPrompt:\n${process.env.FALLBACK_PROMPT}\n\nRepository files:\n${context}`;
 
               const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
               if (geminiKey) {
+                const geminiFiles = collectFiles(65000, 95000);
+                const context = geminiFiles.map((f) => `--- FILE: ${f.path} ---\n${f.content}`).join("\n\n");
+                const userMsg = `Task Type: ${process.env.FALLBACK_TASK_TYPE || "feature"}\nPrompt:\n${process.env.FALLBACK_PROMPT}\n\nRepository files:\n${context}`;
+
                 for (const model of ["gemini-3.5-flash-lite", "gemini-flash-latest"]) {
                   try {
                     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`, {
@@ -282,7 +310,7 @@ jobs:
                       body: JSON.stringify({
                         systemInstruction: { parts: [{ text: systemMsg }] },
                         contents: [{ role: "user", parts: [{ text: userMsg }] }],
-                        generationConfig: { temperature: 0.2, responseMimeType: "application/json" }
+                        generationConfig: { temperature: 0.1, responseMimeType: "application/json" }
                       })
                     });
                     const rawText = await res.text();
@@ -293,7 +321,7 @@ jobs:
                     const body = JSON.parse(rawText);
                     const text = body?.candidates?.[0]?.content?.parts?.[0]?.text || "";
                     const parsed = extractJson(text);
-                    if (applyEdits(parsed) > 0) {
+                    if (applyChanges(parsed) > 0) {
                       console.log("FALLBACK_SUCCESS_PROVIDER", `gemini-rest/${model}`);
                       process.exit(0);
                     }
@@ -305,6 +333,10 @@ jobs:
 
               const ghToken = (process.env.GITHUB_TOKEN || "").trim();
               if (ghToken) {
+                const ghFiles = collectFiles(30000, 26000);
+                const context = ghFiles.map((f) => `--- FILE: ${f.path} ---\n${f.content}`).join("\n\n");
+                const userMsg = `Task Type: ${process.env.FALLBACK_TASK_TYPE || "feature"}\nPrompt:\n${process.env.FALLBACK_PROMPT}\n\nRepository files:\n${context}`;
+
                 for (const model of ["openai/gpt-4o-mini", "openai/gpt-4.1-mini"]) {
                   try {
                     const res = await fetch("https://models.github.ai/inference/chat/completions", {
@@ -317,7 +349,7 @@ jobs:
                       },
                       body: JSON.stringify({
                         model,
-                        temperature: 0.2,
+                        temperature: 0.1,
                         messages: [
                           { role: "system", content: systemMsg },
                           { role: "user", content: userMsg }
@@ -336,7 +368,7 @@ jobs:
                     }
                     const text = body?.choices?.[0]?.message?.content || "";
                     const parsed = extractJson(text);
-                    if (applyEdits(parsed) > 0) {
+                    if (applyChanges(parsed) > 0) {
                       console.log("FALLBACK_SUCCESS_PROVIDER", `github-models/${model}`);
                       process.exit(0);
                     }
