@@ -198,7 +198,7 @@ jobs:
                   const stat = fs.statSync(full);
                   if (stat.size > maxFileSize) continue;
                   const priority =
-                    promptText.includes(rel) || promptText.includes(ent.name)
+                    rel === "AGENTS.md" || rel.startsWith("agents/") || promptText.includes(rel) || promptText.includes(ent.name)
                       ? 0
                       : rel.startsWith("src/data/") || rel.startsWith("src/components/") || rel.startsWith("marketing/")
                         ? 1
@@ -423,8 +423,10 @@ jobs:
             rm -rf .gemini
           fi
 
-          git config user.name "TechTinker Agent"
-          git config user.email "contato@techtinker.app"
+          AUTHOR_NAME="$(git log -1 --format='%an' main 2>/dev/null || echo 'TechTinker')"
+          AUTHOR_EMAIL="$(git log -1 --format='%ae' main 2>/dev/null || echo 'techtinker-lab@users.noreply.github.com')"
+          git config user.name "$AUTHOR_NAME"
+          git config user.email "$AUTHOR_EMAIL"
 
           git add -A
           git reset -- .env .env.* 2>/dev/null || true
