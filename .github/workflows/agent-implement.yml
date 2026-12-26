@@ -166,60 +166,27 @@ jobs:
         run: |
           git checkout -b "$BRANCH_NAME"
 
-      - name: Run Gemini CLI (Attempt 1)
-        id: gemini_try1
-        continue-on-error: true
-        uses: google-github-actions/run-gemini-cli@v0
-        with:
-          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
-          gemini_model: 'gemini-3.5-flash-lite'
-          prompt: ${{ steps.prepare.outputs.gemini_prompt }}
+      - name: Run Surgical AI Agent (Gemini REST + Cloudflare Workers AI fallback)
+        id: gemini
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_TRUST_WORKSPACE: 'true'
-          GEMINI_CLI_TRUST_WORKSPACE: 'true'
-
-      - name: Wait 55s before Gemini retry (Free Tier RPM cooldown)
-        if: steps.gemini_try1.outcome != 'success'
-        run: sleep 55
-
-      - name: Run Gemini CLI (Attempt 2)
-        id: gemini_try2
-        if: steps.gemini_try1.outcome != 'success'
-        continue-on-error: true
-        uses: google-github-actions/run-gemini-cli@v0
-        with:
-          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
-          gemini_model: 'gemini-3.5-flash-lite'
-          prompt: ${{ steps.prepare.outputs.gemini_prompt }}
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_TRUST_WORKSPACE: 'true'
-          GEMINI_CLI_TRUST_WORKSPACE: 'true'
-
-      - name: Fallback to Direct Gemini REST + GitHub Models (surgical patches)
-        id: gemini_fallback
-        if: steps.gemini_try1.outcome != 'success' && steps.gemini_try2.outcome != 'success'
-        continue-on-error: true
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          FALLBACK_PROMPT: ${{ steps.prepare.outputs.gemini_prompt || inputs.prompt }}
-          FALLBACK_TASK_TYPE: ${{ inputs.task_type }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          AGENT_PROMPT: ${{ steps.prepare.outputs.gemini_prompt || inputs.prompt }}
+          AGENT_TASK_TYPE: ${{ inputs.task_type }}
         run: |
           node -e '
             const fs = require("node:fs");
             const path = require("node:path");
 
+            const promptText = String(process.env.AGENT_PROMPT || "");
             const skipDirs = new Set(["node_modules", ".git", "dist", "build", ".next", ".vercel", "coverage", "video"]);
             const allowExt = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".json", ".md", ".css", ".html"]);
 
             function collectFiles(maxFileSize, maxTotalChars) {
-              const files = [];
-              let totalChars = 0;
+              const all = [];
               function walk(dir) {
                 for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-                  if (files.length >= 25 || totalChars >= maxTotalChars) return;
                   if (ent.name.startsWith(".env") || ent.name === "package-lock.json" || ent.name === "pnpm-lock.yaml") continue;
                   const full = path.join(dir, ent.name);
                   const rel = path.relative(process.cwd(), full).replace(/\\/g, "/");
@@ -230,13 +197,27 @@ jobs:
                   if (!allowExt.has(path.extname(ent.name).toLowerCase())) continue;
                   const stat = fs.statSync(full);
                   if (stat.size > maxFileSize) continue;
-                  const text = fs.readFileSync(full, "utf8");
-                  if (totalChars + text.length > maxTotalChars) continue;
-                  files.push({ path: rel, content: text });
-                  totalChars += text.length;
+                  const priority =
+                    promptText.includes(rel) || promptText.includes(ent.name)
+                      ? 0
+                      : rel.startsWith("src/data/") || rel.startsWith("src/components/") || rel.startsWith("marketing/")
+                        ? 1
+                        : 2;
+                  all.push({ rel, full, size: stat.size, priority });
                 }
               }
               walk(process.cwd());
+              all.sort((a, b) => a.priority - b.priority || a.size - b.size);
+
+              const files = [];
+              let totalChars = 0;
+              for (const item of all) {
+                if (files.length >= 24 || totalChars >= maxTotalChars) break;
+                const text = fs.readFileSync(item.full, "utf8");
+                if (totalChars + text.length > maxTotalChars) continue;
+                files.push({ path: item.rel, content: text });
+                totalChars += text.length;
+              }
               return files;
             }
 
@@ -250,6 +231,19 @@ jobs:
               try { return JSON.parse(candidate.slice(start, end + 1)); } catch { return null; }
             }
 
+            function replaceWithFuzzyFallback(current, findStr, replaceStr) {
+              if (current.includes(findStr)) {
+                return current.replace(findStr, replaceStr);
+              }
+              const norm = (s) => s.replace(/\r\n/g, "\n");
+              const cNorm = norm(current);
+              const fNorm = norm(findStr).trim();
+              if (fNorm && cNorm.includes(fNorm)) {
+                return cNorm.replace(fNorm, norm(replaceStr).trim());
+              }
+              return null;
+            }
+
             function applyChanges(parsed) {
               let applied = 0;
               const patches = Array.isArray(parsed?.patches) ? parsed.patches : [];
@@ -259,13 +253,12 @@ jobs:
                 const target = path.resolve(process.cwd(), rel);
                 if (!fs.existsSync(target)) continue;
                 const current = fs.readFileSync(target, "utf8");
-                const findStr = String(p.find || "");
-                const replaceStr = String(p.replace ?? "");
-                if (!findStr || !current.includes(findStr)) {
+                const next = replaceWithFuzzyFallback(current, String(p.find || ""), String(p.replace ?? ""));
+                if (next === null) {
                   console.warn("PATCH_FIND_NOT_FOUND", rel);
                   continue;
                 }
-                fs.writeFileSync(target, current.replace(findStr, replaceStr), "utf8");
+                fs.writeFileSync(target, next, "utf8");
                 console.log("PATCH_APPLIED", rel);
                 applied++;
               }
@@ -284,7 +277,7 @@ jobs:
               return applied;
             }
 
-            async function runFallback() {
+            async function runAgent() {
               const systemMsg = [
                 "You are a senior software engineer making SURGICAL edits to an existing TypeScript repository.",
                 "Return ONLY valid JSON with shape:",
@@ -296,104 +289,98 @@ jobs:
                 "4. Never use em-dashes in user-facing copy and never touch .env* or .github/ workflows."
               ].join(" ");
 
+              const geminiFiles = collectFiles(65000, 95000);
+              const geminiContext = geminiFiles.map((f) => `--- FILE: ${f.path} ---\n${f.content}`).join("\n\n");
+              const geminiUserMsg = `Task Type: ${process.env.AGENT_TASK_TYPE || "feature"}\nPrompt:\n${promptText}\n\nRepository files:\n${geminiContext}`;
+
               const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
               if (geminiKey) {
-                const geminiFiles = collectFiles(65000, 95000);
-                const context = geminiFiles.map((f) => `--- FILE: ${f.path} ---\n${f.content}`).join("\n\n");
-                const userMsg = `Task Type: ${process.env.FALLBACK_TASK_TYPE || "feature"}\nPrompt:\n${process.env.FALLBACK_PROMPT}\n\nRepository files:\n${context}`;
-
                 for (const model of ["gemini-3.5-flash-lite", "gemini-flash-latest"]) {
-                  try {
-                    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`, {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({
-                        systemInstruction: { parts: [{ text: systemMsg }] },
-                        contents: [{ role: "user", parts: [{ text: userMsg }] }],
-                        generationConfig: { temperature: 0.1, responseMimeType: "application/json" }
-                      })
-                    });
-                    const rawText = await res.text();
-                    if (!res.ok) {
-                      console.warn(`Gemini REST ${model} returned ${res.status}: ${rawText.slice(0, 180)}`);
-                      continue;
+                  for (let attempt = 1; attempt <= 2; attempt++) {
+                    try {
+                      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          systemInstruction: { parts: [{ text: systemMsg }] },
+                          contents: [{ role: "user", parts: [{ text: geminiUserMsg }] }],
+                          generationConfig: { temperature: 0.1, responseMimeType: "application/json" }
+                        })
+                      });
+                      const rawText = await res.text();
+                      if (res.status === 503 && attempt === 1) {
+                        console.warn(`Gemini ${model} returned 503, retrying in 12s...`);
+                        await new Promise((r) => setTimeout(r, 12000));
+                        continue;
+                      }
+                      if (!res.ok) {
+                        console.warn(`Gemini ${model} returned ${res.status}: ${rawText.slice(0, 180)}`);
+                        break;
+                      }
+                      const body = JSON.parse(rawText);
+                      const text = body?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+                      const parsed = extractJson(text);
+                      if (applyChanges(parsed) > 0) {
+                        console.log("AGENT_SUCCESS_PROVIDER", `gemini-rest/${model}`);
+                        process.exit(0);
+                      }
+                      console.warn(`Gemini ${model} produced 0 applicable patches.`);
+                      break;
+                    } catch (err) {
+                      console.warn(`Gemini ${model} error:`, err.message);
+                      break;
                     }
-                    const body = JSON.parse(rawText);
-                    const text = body?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-                    const parsed = extractJson(text);
-                    if (applyChanges(parsed) > 0) {
-                      console.log("FALLBACK_SUCCESS_PROVIDER", `gemini-rest/${model}`);
-                      process.exit(0);
-                    }
-                  } catch (err) {
-                    console.warn(`Gemini REST ${model} error:`, err.message);
                   }
                 }
               }
 
-              const ghToken = (process.env.GITHUB_TOKEN || "").trim();
-              if (ghToken) {
-                const ghFiles = collectFiles(30000, 26000);
-                const context = ghFiles.map((f) => `--- FILE: ${f.path} ---\n${f.content}`).join("\n\n");
-                const userMsg = `Task Type: ${process.env.FALLBACK_TASK_TYPE || "feature"}\nPrompt:\n${process.env.FALLBACK_PROMPT}\n\nRepository files:\n${context}`;
+              const cfAccount = (process.env.CLOUDFLARE_ACCOUNT_ID || "").trim();
+              const cfToken = (process.env.CLOUDFLARE_API_TOKEN || "").trim();
+              if (cfAccount && cfToken) {
+                const cfFiles = collectFiles(35000, 42000);
+                const cfContext = cfFiles.map((f) => `--- FILE: ${f.path} ---\n${f.content}`).join("\n\n");
+                const cfUserMsg = `Task Type: ${process.env.AGENT_TASK_TYPE || "feature"}\nPrompt:\n${promptText}\n\nRepository files:\n${cfContext}`;
 
-                for (const model of ["openai/gpt-4o-mini", "openai/gpt-4.1-mini"]) {
+                for (const model of ["@cf/qwen/qwen2.5-coder-32b-instruct", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"]) {
                   try {
-                    const res = await fetch("https://models.github.ai/inference/chat/completions", {
+                    const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccount)}/ai/run/${model}`, {
                       method: "POST",
                       headers: {
-                        Authorization: `Bearer ${ghToken}`,
-                        Accept: "application/vnd.github+json",
-                        "X-GitHub-Api-Version": "2022-11-28",
+                        Authorization: `Bearer ${cfToken}`,
                         "Content-Type": "application/json"
                       },
                       body: JSON.stringify({
-                        model,
-                        temperature: 0.1,
                         messages: [
                           { role: "system", content: systemMsg },
-                          { role: "user", content: userMsg }
-                        ]
+                          { role: "user", content: cfUserMsg }
+                        ],
+                        temperature: 0.1,
+                        max_tokens: 4096
                       })
                     });
                     const rawText = await res.text();
                     if (!res.ok) {
-                      console.warn(`GitHub Models ${model} returned ${res.status}: ${rawText.slice(0, 180)}`);
+                      console.warn(`Cloudflare ${model} returned ${res.status}: ${rawText.slice(0, 180)}`);
                       continue;
                     }
-                    let body;
-                    try { body = JSON.parse(rawText); } catch {
-                      console.warn(`GitHub Models ${model} non-JSON response: ${rawText.slice(0, 120)}`);
-                      continue;
-                    }
-                    const text = body?.choices?.[0]?.message?.content || "";
+                    const body = JSON.parse(rawText);
+                    const text = body?.result?.response || body?.result?.choices?.[0]?.message?.content || "";
                     const parsed = extractJson(text);
                     if (applyChanges(parsed) > 0) {
-                      console.log("FALLBACK_SUCCESS_PROVIDER", `github-models/${model}`);
+                      console.log("AGENT_SUCCESS_PROVIDER", `cloudflare/${model}`);
                       process.exit(0);
                     }
                   } catch (err) {
-                    console.warn(`GitHub Models ${model} error:`, err.message);
+                    console.warn(`Cloudflare ${model} error:`, err.message);
                   }
                 }
               }
 
-              console.error("All fallback providers failed.");
+              console.error("All free AI providers (Gemini REST + Cloudflare Workers AI) failed.");
               process.exit(1);
             }
-            runFallback().catch((err) => { console.error(err); process.exit(1); });
+            runAgent().catch((err) => { console.error(err); process.exit(1); });
           '
-
-      - name: Verify AI agent succeeded
-        id: gemini
-        if: always()
-        run: |
-          if [ "${{ steps.gemini_try1.outcome }}" = "success" ] || [ "${{ steps.gemini_try2.outcome }}" = "success" ] || [ "${{ steps.gemini_fallback.outcome }}" = "success" ]; then
-            echo "AI agent step succeeded."
-            exit 0
-          fi
-          echo "Gemini CLI (2 tries) and GitHub Models fallback all failed."
-          exit 1
 
       - name: Install Dependencies
         id: install
