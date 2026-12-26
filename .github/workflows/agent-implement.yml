@@ -1,0 +1,424 @@
+name: Agent Implement PR (PromptCheck)
+
+on:
+  workflow_dispatch:
+    inputs:
+      hub_run_id:
+        description: 'Hub automation run ID'
+        required: false
+        default: ''
+        type: string
+      task_type:
+        description: 'Task category (feature, fix, content, marketing_pack)'
+        required: false
+        default: 'feature'
+        type: string
+      prompt:
+        description: 'Implementation instructions for Gemini CLI'
+        required: true
+        type: string
+      callback_url:
+        description: 'Hub HMAC callback URL'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+  deployments: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.hub_run_id || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  implement:
+    name: Implement, Verify CI Gates & Open PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_test_password
+          POSTGRES_DB: promptcheck
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.14.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'pnpm'
+
+      - name: Notify Hub (running)
+        env:
+          HUB_RUN_ID: ${{ inputs.hub_run_id }}
+          CALLBACK_URL: ${{ inputs.callback_url }}
+          HUB_CALLBACK_SECRET: ${{ secrets.HUB_CALLBACK_SECRET }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+        run: |
+          node -e '
+            const crypto = require("node:crypto");
+            const hubRunId = (process.env.HUB_RUN_ID || "").trim();
+            const callbackUrl = (process.env.CALLBACK_URL || "").trim();
+            const secret = (process.env.HUB_CALLBACK_SECRET || "").trim();
+            if (!hubRunId || !callbackUrl || !secret) {
+              console.log("Skipping Hub callback (missing hub_run_id, callback_url, or secret).");
+              process.exit(0);
+            }
+            const payload = {
+              hubRunId,
+              eventSeq: 1,
+              status: "running",
+              githubRunId: Number(process.env.GITHUB_RUN_ID) || undefined,
+              githubRunUrl: `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
+            };
+            const timestamp = String(Math.floor(Date.now() / 1000));
+            const nonce = crypto.randomBytes(16).toString("hex");
+            const rawBody = JSON.stringify(payload);
+            const sig = crypto.createHmac("sha256", secret).update(`${timestamp}.${nonce}.${rawBody}`).digest("hex");
+            fetch(callbackUrl, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-TT-Timestamp": timestamp,
+                "X-TT-Nonce": nonce,
+                "X-TT-Signature": `sha256=${sig}`
+              },
+              body: rawBody
+            }).then(async (res) => {
+              if (!res.ok) console.warn(`Callback running returned ${res.status}`);
+            }).catch((err) => {
+              console.warn("Callback running error:", err.message);
+            });
+          '
+
+      - name: Prepare branch and Gemini prompt
+        id: prepare
+        env:
+          INPUT_TASK_TYPE: ${{ inputs.task_type }}
+          INPUT_HUB_RUN_ID: ${{ inputs.hub_run_id }}
+          INPUT_PROMPT: ${{ inputs.prompt }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const sanitize = (v, fallback) => {
+              const s = String(v || "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+              return (s || fallback).slice(0, 32);
+            };
+            const taskSlug = sanitize(process.env.INPUT_TASK_TYPE, "feature");
+            const runSlug = sanitize(process.env.INPUT_HUB_RUN_ID || process.env.GITHUB_RUN_NUMBER, "1");
+            const branchName = `agent/${taskSlug}-${runSlug}`;
+            const userPrompt = String(process.env.INPUT_PROMPT || "").trim();
+            if (!userPrompt) {
+              console.error("Input prompt is empty.");
+              process.exit(1);
+            }
+            const fullPrompt = [
+              "You are implementing a requested change in the PromptCheck pnpm monorepo.",
+              "Before making any edits, read `AGENTS.md` completely.",
+              "Strict Architectural & Security Rules (`AGENTS.md`):",
+              "- TypeScript `strict: true` everywhere; NEVER use `any` (use `unknown` with type guards or generics).",
+              "- All shared data contracts between CLI, API, and Web live ONLY in `packages/shared` using Zod `.strict()` schemas.",
+              "- Privacy by Design: zero PII, zero real customer data, zero raw LLM outputs, and zero API keys in fixtures, payloads, DB, or logs (synthetic fixtures only).",
+              "- Never read, reference, print, or commit `.env*`, secrets, or production DB dumps.",
+              "- All Biome lint, TypeScript typecheck, Drizzle db:push, Vitest tests, and monorepo build must pass.",
+              "- Do NOT run git commit or git push; leave changes in the working tree for CI validation.",
+              "",
+              `Task Type: ${taskSlug}`,
+              "Requested Change:",
+              userPrompt
+            ].join("\n");
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(out, `branch_name=${branchName}\n`);
+            fs.appendFileSync(out, `task_slug=${taskSlug}\n`);
+            fs.appendFileSync(out, `gemini_prompt<<__GEMINI_EOF__\n${fullPrompt}\n__GEMINI_EOF__\n`);
+          '
+
+      - name: Create working branch
+        env:
+          BRANCH_NAME: ${{ steps.prepare.outputs.branch_name }}
+        run: |
+          git checkout -b "$BRANCH_NAME"
+
+      - name: Run Gemini CLI
+        id: gemini
+        uses: google-github-actions/run-gemini-cli@v0
+        with:
+          prompt: ${{ steps.prepare.outputs.gemini_prompt }}
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_CLI_TRUST_WORKSPACE: 'true'
+
+      - name: Install Dependencies
+        id: install
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint Check (Biome)
+        id: lint
+        run: pnpm run lint
+
+      - name: Typecheck Monorepo (tsc)
+        id: typecheck
+        run: pnpm run typecheck
+
+      - name: Setup Test Database Schema
+        id: db_push
+        run: pnpm --filter @promptcheck/api run db:push --force
+        env:
+          DATABASE_URL: postgres://postgres:ci_test_password@localhost:5432/promptcheck
+
+      - name: Run Unit & Integration Tests (Vitest)
+        id: test
+        run: pnpm test
+        env:
+          DATABASE_URL: postgres://postgres:ci_test_password@localhost:5432/promptcheck
+
+      - name: Build Monorepo (tsup & vite)
+        id: build
+        run: pnpm run build
+
+      - name: Commit, push and open Pull Request
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_AUTOMATION_TOKEN }}
+          BRANCH_NAME: ${{ steps.prepare.outputs.branch_name }}
+          TASK_SLUG: ${{ steps.prepare.outputs.task_slug }}
+          INPUT_HUB_RUN_ID: ${{ inputs.hub_run_id }}
+          INPUT_PROMPT: ${{ inputs.prompt }}
+        run: |
+          if [ -d .gemini ] && ! git ls-files --error-unmatch .gemini >/dev/null 2>&1; then
+            rm -rf .gemini
+          fi
+
+          git config user.name "TechTinker Agent"
+          git config user.email "contato@techtinker.app"
+
+          git add -A
+          git reset -- .env .env.* 2>/dev/null || true
+
+          if git diff --cached --quiet; then
+            echo "No changes produced by Gemini CLI."
+            exit 1
+          fi
+
+          if git diff --cached --name-only | grep -E '(^|/)\.env' >/dev/null 2>&1; then
+            echo "Refusing to commit .env files."
+            exit 1
+          fi
+
+          COMMIT_MSG=$(node -e '
+            const t = process.env.TASK_SLUG === "fix" ? "fix" : "feat";
+            const summary = String(process.env.INPUT_PROMPT || "automated update")
+              .replace(/[\r\n]+/g, " ")
+              .trim()
+              .slice(0, 64);
+            process.stdout.write(`${t}: ${summary}`);
+          ')
+
+          git commit -m "$COMMIT_MSG"
+          git push -u origin "$BRANCH_NAME"
+
+          PR_BODY=$(node -e '
+            const prompt = String(process.env.INPUT_PROMPT || "").trim().slice(0, 500);
+            const runId = (process.env.INPUT_HUB_RUN_ID || "").trim() || "manual";
+            const lines = [
+              "## Automated PR (PromptCheck)",
+              "",
+              `- **Hub Run ID:** \`${runId}\``,
+              `- **Task Type:** \`${process.env.TASK_SLUG}\``,
+              "- **Checks:** `pnpm run lint`, `pnpm run typecheck`, `db:push --force`, `pnpm test`, `pnpm run build`",
+              "",
+              "### Prompt",
+              prompt,
+              "",
+              "_Awaiting human review and approval in TechTinker Hub._"
+            ];
+            process.stdout.write(lines.join("\n"));
+          ')
+
+          gh pr create \
+            --base main \
+            --head "$BRANCH_NAME" \
+            --title "$COMMIT_MSG" \
+            --body "$PR_BODY"
+
+          PR_JSON=$(gh pr view "$BRANCH_NAME" --json number,url)
+          HEAD_SHA=$(git rev-parse HEAD)
+
+          node -e '
+            const fs = require("node:fs");
+            const pr = JSON.parse(process.argv[1]);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `pr_number=${pr.number}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `pr_url=${pr.url}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `head_sha=${process.argv[2]}\n`);
+          ' "$PR_JSON" "$HEAD_SHA"
+
+      - name: Notify Hub (awaiting_approval)
+        env:
+          HUB_RUN_ID: ${{ inputs.hub_run_id }}
+          CALLBACK_URL: ${{ inputs.callback_url }}
+          HUB_CALLBACK_SECRET: ${{ secrets.HUB_CALLBACK_SECRET }}
+          GH_TOKEN: ${{ secrets.GITHUB_AUTOMATION_TOKEN }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+          PR_URL: ${{ steps.pr.outputs.pr_url }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          node -e '
+            const crypto = require("node:crypto");
+            (async () => {
+              const hubRunId = (process.env.HUB_RUN_ID || "").trim();
+              const callbackUrl = (process.env.CALLBACK_URL || "").trim();
+              const secret = (process.env.HUB_CALLBACK_SECRET || "").trim();
+              if (!hubRunId || !callbackUrl || !secret) {
+                console.log("Skipping Hub callback (missing hub_run_id, callback_url, or secret).");
+                return;
+              }
+              let previewUrl;
+              try {
+                const ghToken = (process.env.GH_TOKEN || "").trim();
+                const repo = process.env.GITHUB_REPOSITORY;
+                const sha = process.env.HEAD_SHA;
+                if (ghToken && repo && sha) {
+                  const depRes = await fetch(`https://api.github.com/repos/${repo}/deployments?sha=${sha}&per_page=5`, {
+                    headers: { Authorization: `Bearer ${ghToken}`, Accept: "application/vnd.github+json" }
+                  });
+                  if (depRes.ok) {
+                    const deps = await depRes.json();
+                    for (const d of deps) {
+                      const stRes = await fetch(`https://api.github.com/repos/${repo}/deployments/${d.id}/statuses?per_page=5`, {
+                        headers: { Authorization: `Bearer ${ghToken}`, Accept: "application/vnd.github+json" }
+                      });
+                      if (stRes.ok) {
+                        const sts = await stRes.json();
+                        const hit = sts.find((s) => typeof s.target_url === "string" && s.target_url.startsWith("https://"));
+                        if (hit) { previewUrl = hit.target_url; break; }
+                      }
+                    }
+                  }
+                }
+              } catch {}
+
+              const payload = {
+                hubRunId,
+                eventSeq: 2,
+                status: "awaiting_approval",
+                githubRunId: Number(process.env.GITHUB_RUN_ID) || undefined,
+                githubRunUrl: `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`,
+                prNumber: Number(process.env.PR_NUMBER) || undefined,
+                prUrl: process.env.PR_URL || undefined,
+                previewUrl
+              };
+              const timestamp = String(Math.floor(Date.now() / 1000));
+              const nonce = crypto.randomBytes(16).toString("hex");
+              const rawBody = JSON.stringify(payload);
+              const sig = crypto.createHmac("sha256", secret).update(`${timestamp}.${nonce}.${rawBody}`).digest("hex");
+              const res = await fetch(callbackUrl, {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "X-TT-Timestamp": timestamp,
+                  "X-TT-Nonce": nonce,
+                  "X-TT-Signature": `sha256=${sig}`
+                },
+                body: rawBody
+              });
+              if (!res.ok) {
+                throw new Error(`Callback awaiting_approval failed with HTTP ${res.status}`);
+              }
+            })();
+          '
+
+      - name: Notify Hub (failed)
+        if: failure() || cancelled()
+        env:
+          HUB_RUN_ID: ${{ inputs.hub_run_id }}
+          CALLBACK_URL: ${{ inputs.callback_url }}
+          HUB_CALLBACK_SECRET: ${{ secrets.HUB_CALLBACK_SECRET }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          OUTCOME_GEMINI: ${{ steps.gemini.outcome }}
+          OUTCOME_INSTALL: ${{ steps.install.outcome }}
+          OUTCOME_LINT: ${{ steps.lint.outcome }}
+          OUTCOME_TYPECHECK: ${{ steps.typecheck.outcome }}
+          OUTCOME_DB_PUSH: ${{ steps.db_push.outcome }}
+          OUTCOME_TEST: ${{ steps.test.outcome }}
+          OUTCOME_BUILD: ${{ steps.build.outcome }}
+          OUTCOME_PR: ${{ steps.pr.outcome }}
+        run: |
+          node -e '
+            const crypto = require("node:crypto");
+            (async () => {
+              const hubRunId = (process.env.HUB_RUN_ID || "").trim();
+              const callbackUrl = (process.env.CALLBACK_URL || "").trim();
+              const secret = (process.env.HUB_CALLBACK_SECRET || "").trim();
+              if (!hubRunId || !callbackUrl || !secret) return;
+
+              const stages = [
+                ["gemini", process.env.OUTCOME_GEMINI],
+                ["install", process.env.OUTCOME_INSTALL],
+                ["lint", process.env.OUTCOME_LINT],
+                ["typecheck", process.env.OUTCOME_TYPECHECK],
+                ["db_push", process.env.OUTCOME_DB_PUSH],
+                ["test", process.env.OUTCOME_TEST],
+                ["build", process.env.OUTCOME_BUILD],
+                ["pr", process.env.OUTCOME_PR]
+              ];
+              const failed = stages.filter(([, o]) => o === "failure" || o === "cancelled").map(([n, o]) => `${n}:${o}`);
+              const errorSummary = (failed.length
+                ? `PromptCheck agent failed at ${failed.join(", ")}`
+                : "PromptCheck agent workflow failed or was cancelled."
+              ).slice(0, 400);
+
+              const payload = {
+                hubRunId,
+                eventSeq: 3,
+                status: "failed",
+                githubRunId: Number(process.env.GITHUB_RUN_ID) || undefined,
+                githubRunUrl: `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`,
+                errorSummary
+              };
+              const timestamp = String(Math.floor(Date.now() / 1000));
+              const nonce = crypto.randomBytes(16).toString("hex");
+              const rawBody = JSON.stringify(payload);
+              const sig = crypto.createHmac("sha256", secret).update(`${timestamp}.${nonce}.${rawBody}`).digest("hex");
+              await fetch(callbackUrl, {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "X-TT-Timestamp": timestamp,
+                  "X-TT-Nonce": nonce,
+                  "X-TT-Signature": `sha256=${sig}`
+                },
+                body: rawBody
+              });
+            })();
+          '
