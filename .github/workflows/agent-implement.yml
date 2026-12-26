@@ -169,9 +169,12 @@ jobs:
         id: gemini
         uses: google-github-actions/run-gemini-cli@v0
         with:
+          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+          gemini_model: 'gemini-2.5-flash'
           prompt: ${{ steps.prepare.outputs.gemini_prompt }}
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_TRUST_WORKSPACE: 'true'
           GEMINI_CLI_TRUST_WORKSPACE: 'true'
 
       - name: Install Dependencies
