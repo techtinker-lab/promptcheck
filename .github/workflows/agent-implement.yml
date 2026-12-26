@@ -197,11 +197,12 @@ jobs:
           GEMINI_TRUST_WORKSPACE: 'true'
           GEMINI_CLI_TRUST_WORKSPACE: 'true'
 
-      - name: Fallback to GitHub Models (free LLM) if Gemini rate-limited
+      - name: Fallback to Direct Gemini REST + GitHub Models (free single-shot)
         id: gemini_fallback
         if: steps.gemini_try1.outcome != 'success' && steps.gemini_try2.outcome != 'success'
         continue-on-error: true
         env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FALLBACK_PROMPT: ${{ steps.prepare.outputs.gemini_prompt || inputs.prompt }}
           FALLBACK_TASK_TYPE: ${{ inputs.task_type }}
@@ -209,8 +210,6 @@ jobs:
           node -e '
             const fs = require("node:fs");
             const path = require("node:path");
-            const token = process.env.GITHUB_TOKEN || "";
-            if (!token) { console.error("Missing GITHUB_TOKEN for GitHub Models."); process.exit(1); }
 
             const skipDirs = new Set(["node_modules", ".git", "dist", "build", ".next", ".vercel", "coverage", "video"]);
             const allowExt = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".json", ".md", ".css", ".html"]);
@@ -219,7 +218,7 @@ jobs:
 
             function walk(dir) {
               for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-                if (files.length >= 25 || totalChars >= 45000) return;
+                if (files.length >= 20 || totalChars >= 22000) return;
                 if (ent.name.startsWith(".env") || ent.name === "package-lock.json" || ent.name === "pnpm-lock.yaml") continue;
                 const full = path.join(dir, ent.name);
                 const rel = path.relative(process.cwd(), full).replace(/\\/g, "/");
@@ -229,14 +228,39 @@ jobs:
                 }
                 if (!allowExt.has(path.extname(ent.name).toLowerCase())) continue;
                 const stat = fs.statSync(full);
-                if (stat.size > 18000) continue;
+                if (stat.size > 16000) continue;
                 const text = fs.readFileSync(full, "utf8");
-                if (totalChars + text.length > 48000) continue;
+                if (totalChars + text.length > 24000) continue;
                 files.push({ path: rel, content: text });
                 totalChars += text.length;
               }
             }
             walk(process.cwd());
+
+            function extractJson(raw) {
+              const trimmed = String(raw || "").trim();
+              const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+              const candidate = fenced ? fenced[1].trim() : trimmed;
+              const start = candidate.indexOf("{");
+              const end = candidate.lastIndexOf("}");
+              if (start === -1 || end === -1) return null;
+              try { return JSON.parse(candidate.slice(start, end + 1)); } catch { return null; }
+            }
+
+            function applyEdits(parsed) {
+              const edits = Array.isArray(parsed?.edits) ? parsed.edits : [];
+              let applied = 0;
+              for (const edit of edits) {
+                const rel = String(edit.path || "").replace(/^\/+/, "");
+                if (!rel || rel.includes("..") || rel.startsWith(".env") || rel.startsWith(".github/")) continue;
+                const target = path.resolve(process.cwd(), rel);
+                fs.mkdirSync(path.dirname(target), { recursive: true });
+                fs.writeFileSync(target, String(edit.content ?? ""), "utf8");
+                console.log("FALLBACK_APPLIED", rel);
+                applied++;
+              }
+              return applied;
+            }
 
             async function runFallback() {
               const context = files.map((f) => `--- FILE: ${f.path} ---\n${f.content}`).join("\n\n");
@@ -248,46 +272,81 @@ jobs:
               ].join(" ");
               const userMsg = `Task Type: ${process.env.FALLBACK_TASK_TYPE || "feature"}\nPrompt:\n${process.env.FALLBACK_PROMPT}\n\nRepository files:\n${context}`;
 
-              for (const model of ["openai/gpt-4.1-mini", "openai/gpt-4o-mini"]) {
-                const res = await fetch("https://models.github.ai/inference/chat/completions", {
-                  method: "POST",
-                  headers: {
-                    Authorization: `Bearer ${token}`,
-                    "Content-Type": "application/json"
-                  },
-                  body: JSON.stringify({
-                    model,
-                    temperature: 0.2,
-                    response_format: { type: "json_object" },
-                    messages: [
-                      { role: "system", content: systemMsg },
-                      { role: "user", content: userMsg }
-                    ]
-                  })
-                });
-                if (!res.ok) {
-                  console.warn(`GitHub Models ${model} returned ${res.status}`);
-                  continue;
+              const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
+              if (geminiKey) {
+                for (const model of ["gemini-3.5-flash-lite", "gemini-flash-latest"]) {
+                  try {
+                    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`, {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        systemInstruction: { parts: [{ text: systemMsg }] },
+                        contents: [{ role: "user", parts: [{ text: userMsg }] }],
+                        generationConfig: { temperature: 0.2, responseMimeType: "application/json" }
+                      })
+                    });
+                    const rawText = await res.text();
+                    if (!res.ok) {
+                      console.warn(`Gemini REST ${model} returned ${res.status}: ${rawText.slice(0, 180)}`);
+                      continue;
+                    }
+                    const body = JSON.parse(rawText);
+                    const text = body?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+                    const parsed = extractJson(text);
+                    if (applyEdits(parsed) > 0) {
+                      console.log("FALLBACK_SUCCESS_PROVIDER", `gemini-rest/${model}`);
+                      process.exit(0);
+                    }
+                  } catch (err) {
+                    console.warn(`Gemini REST ${model} error:`, err.message);
+                  }
                 }
-                const data = await res.json();
-                const raw = data?.choices?.[0]?.message?.content || "";
-                const parsed = JSON.parse(raw);
-                const edits = Array.isArray(parsed.edits) ? parsed.edits : [];
-                if (edits.length === 0) {
-                  console.warn(`GitHub Models ${model} returned 0 edits`);
-                  continue;
-                }
-                for (const edit of edits) {
-                  const rel = String(edit.path || "").replace(/^\/+/, "");
-                  if (!rel || rel.includes("..") || rel.startsWith(".env") || rel.startsWith(".github/")) continue;
-                  const target = path.resolve(process.cwd(), rel);
-                  fs.mkdirSync(path.dirname(target), { recursive: true });
-                  fs.writeFileSync(target, String(edit.content ?? ""), "utf8");
-                  console.log("FALLBACK_APPLIED", rel);
-                }
-                process.exit(0);
               }
-              console.error("All GitHub Models fallback attempts failed.");
+
+              const ghToken = (process.env.GITHUB_TOKEN || "").trim();
+              if (ghToken) {
+                for (const model of ["openai/gpt-4o-mini", "openai/gpt-4.1-mini"]) {
+                  try {
+                    const res = await fetch("https://models.github.ai/inference/chat/completions", {
+                      method: "POST",
+                      headers: {
+                        Authorization: `Bearer ${ghToken}`,
+                        Accept: "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                        "Content-Type": "application/json"
+                      },
+                      body: JSON.stringify({
+                        model,
+                        temperature: 0.2,
+                        messages: [
+                          { role: "system", content: systemMsg },
+                          { role: "user", content: userMsg }
+                        ]
+                      })
+                    });
+                    const rawText = await res.text();
+                    if (!res.ok) {
+                      console.warn(`GitHub Models ${model} returned ${res.status}: ${rawText.slice(0, 180)}`);
+                      continue;
+                    }
+                    let body;
+                    try { body = JSON.parse(rawText); } catch {
+                      console.warn(`GitHub Models ${model} non-JSON response: ${rawText.slice(0, 120)}`);
+                      continue;
+                    }
+                    const text = body?.choices?.[0]?.message?.content || "";
+                    const parsed = extractJson(text);
+                    if (applyEdits(parsed) > 0) {
+                      console.log("FALLBACK_SUCCESS_PROVIDER", `github-models/${model}`);
+                      process.exit(0);
+                    }
+                  } catch (err) {
+                    console.warn(`GitHub Models ${model} error:`, err.message);
+                  }
+                }
+              }
+
+              console.error("All fallback providers failed.");
               process.exit(1);
             }
             runFallback().catch((err) => { console.error(err); process.exit(1); });
