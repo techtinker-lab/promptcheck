@@ -205,7 +205,7 @@ jobs:
       - name: Commit, push and open Pull Request
         id: pr
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_AUTOMATION_TOKEN }}
+          GH_TOKEN: ${{ secrets.GH_AUTOMATION_TOKEN }}
           BRANCH_NAME: ${{ steps.prepare.outputs.branch_name }}
           TASK_SLUG: ${{ steps.prepare.outputs.task_slug }}
           INPUT_HUB_RUN_ID: ${{ inputs.hub_run_id }}
@@ -283,7 +283,7 @@ jobs:
           HUB_RUN_ID: ${{ inputs.hub_run_id }}
           CALLBACK_URL: ${{ inputs.callback_url }}
           HUB_CALLBACK_SECRET: ${{ secrets.HUB_CALLBACK_SECRET }}
-          GH_TOKEN: ${{ secrets.GITHUB_AUTOMATION_TOKEN }}
+          GH_TOKEN: ${{ secrets.GH_AUTOMATION_TOKEN }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_SERVER_URL: ${{ github.server_url }}
